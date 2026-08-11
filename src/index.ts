@@ -18,8 +18,7 @@ const httpServer = createServer(app);
 setupSocket(httpServer);
 
 // Connect to MongoDB
-// Commented out until we have a real URI
-// connectDB();
+connectDB();
 
 app.use(cors());
 app.use(express.json());

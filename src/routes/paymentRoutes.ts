@@ -5,7 +5,7 @@ const router = express.Router();
 
 // Initialize Stripe with a dummy key if env is not set for MVP
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || 'sk_test_dummy_key', {
-  apiVersion: '2024-06-20',
+  apiVersion: '2026-07-29.dahlia',
 });
 
 router.post('/create-checkout-session', async (req: Request, res: Response): Promise<void> => {

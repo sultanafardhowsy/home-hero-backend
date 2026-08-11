@@ -3,13 +3,14 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User';
 
 export const protect = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  let token;
+  let token: string;
 
   if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
     try {
-      token = req.headers.authorization.split(' ')[1];
+      token = req.headers.authorization.split(' ')[1] as string;
 
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret') as any;
+      const secret = process.env.JWT_SECRET || 'fallback_secret';
+      const decoded = jwt.verify(token, secret as string) as any;
 
       const user = await User.findById(decoded.id).select('-password');
       if (user) {

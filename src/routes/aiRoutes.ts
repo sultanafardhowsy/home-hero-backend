@@ -13,7 +13,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
     
     // Call Gemini API to get a chat response
     const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash',
         contents: `You are HomeHero, an AI assistant for a home service marketplace. A user asks: ${message}`,
     });
 
@@ -31,7 +31,7 @@ router.post('/estimate', async (req: Request, res: Response): Promise<void> => {
       // For this MVP, we will rely on a text description to simulate the estimator.
       
       const response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash',
+          model: 'gemini-3.5-flash',
           contents: `A user has requested a repair estimate for: "${description}". Provide a rough cost estimate breakdown in USD, required materials, and suggested professionals (e.g., Plumber, Electrician) formatted in JSON.`,
       });
   
