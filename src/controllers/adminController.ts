@@ -4,6 +4,9 @@ import Provider from '../models/Provider';
 import Booking from '../models/Booking';
 import Payment from '../models/Payment';
 import { ACTIVE_STATUSES } from './bookingController';
+import mongoose from 'mongoose';
+import { getUser } from '../middleware/authMiddleware';
+import { notifyProvider, notifyUser } from '../services/notificationService';
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
@@ -71,13 +74,138 @@ export const getAdminStats = async (req: Request, res: Response): Promise<void> 
   }
 };
 
-// GET /api/admin/users?role=provider  (admin)
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// GET /api/admin/users?role=provider&q=name-or-email  (admin)
+// Providers come with their profile (plan, verified, payouts) attached.
 export const getUsers = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const filter: Record<string, unknown> = req.query.role ? { role: String(req.query.role) } : {};
-    const users = await User.find(filter).select('-password').sort({ createdAt: -1 }).limit(200);
-    res.json(users);
-  } catch (error: any) {
-    res.status(500).json({ message: error.message });
+  const filter: Record<string, unknown> = {};
+  if (req.query.role) filter.role = String(req.query.role);
+  if (req.query.q) {
+    const re = new RegExp(escapeRegex(String(req.query.q)), 'i');
+    filter.$or = [{ name: re }, { email: re }];
   }
+  const users = await User.find(filter).select('-password').sort({ createdAt: -1 }).limit(200).lean();
+  const providers = await Provider.find({ user: { $in: users.map((u) => u._id) } })
+    .select('user businessName plan verified suspended payoutsEnabled rating reviewCount skills')
+    .lean();
+  const byUser = new Map(providers.map((p) => [String(p.user), p]));
+  res.json(users.map((u) => ({ ...u, provider: byUser.get(String(u._id)) || null })));
+};
+
+// PATCH /api/admin/users/:id  { suspended }  (admin)
+export const updateUser = async (req: Request, res: Response): Promise<void> => {
+  const admin = getUser(req);
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    res.status(400).json({ message: 'Invalid user id' });
+    return;
+  }
+  const target = await User.findById(req.params.id);
+  if (!target) {
+    res.status(404).json({ message: 'User not found' });
+    return;
+  }
+  if (String(target._id) === String(admin._id) || target.role === 'admin') {
+    res.status(400).json({ message: 'Admins cannot be suspended here' });
+    return;
+  }
+  if (req.body.suspended === undefined) {
+    res.status(400).json({ message: 'Nothing to update' });
+    return;
+  }
+
+  target.suspended = Boolean(req.body.suspended);
+  await target.save();
+  // A suspended provider disappears from search and can't receive new bookings.
+  await Provider.updateOne({ user: target._id }, { suspended: target.suspended });
+  await notifyUser(target._id, {
+    type: 'account',
+    title: target.suspended ? 'Account suspended' : 'Account restored',
+    body: target.suspended ? 'Please contact support for details.' : 'You can use Home Hero again.',
+  });
+  const { password: _pw, ...safe } = target.toObject();
+  res.json(safe);
+};
+
+// PATCH /api/admin/providers/:id  { verified }  (admin) — shows a "Verified" badge
+export const updateProvider = async (req: Request, res: Response): Promise<void> => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    res.status(400).json({ message: 'Invalid provider id' });
+    return;
+  }
+  const provider = await Provider.findByIdAndUpdate(
+    req.params.id,
+    { verified: Boolean(req.body.verified) },
+    { returnDocument: 'after' }
+  );
+  if (!provider) {
+    res.status(404).json({ message: 'Provider not found' });
+    return;
+  }
+  if (provider.verified) {
+    await notifyUser(provider.user, {
+      type: 'account',
+      title: 'You are now verified',
+      body: 'Customers will see a Verified badge on your profile.',
+      link: '/dashboard/provider',
+    });
+  }
+  res.json(provider);
+};
+
+// GET /api/admin/bookings?status=Paid&page=1  (admin)
+export const getBookings = async (req: Request, res: Response): Promise<void> => {
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = 20;
+  const filter: Record<string, unknown> = {};
+  if (req.query.status) filter.status = String(req.query.status);
+  const [total, bookings] = await Promise.all([
+    Booking.countDocuments(filter),
+    Booking.find(filter)
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .populate('customer', 'name email')
+      .populate('provider', 'businessName')
+      .populate('service', 'name'),
+  ]);
+  res.json({ bookings, page, totalPages: Math.ceil(total / limit), total });
+};
+
+// GET /api/admin/payouts  (admin) — provider earnings waiting for a manual payout
+export const getPendingPayouts = async (req: Request, res: Response): Promise<void> => {
+  const payments = await Payment.find({ type: 'booking', status: 'succeeded', payoutStatus: 'pending' })
+    .sort({ createdAt: 1 })
+    .populate({ path: 'provider', select: 'businessName user', populate: { path: 'user', select: 'name email' } })
+    .populate('booking', 'date status');
+  const total = payments.reduce((s, p) => s + (p.providerAmount || 0), 0);
+  res.json({ payments, total: Math.round(total * 100) / 100 });
+};
+
+// PATCH /api/admin/payments/:id/payout  { reference }  (admin) — mark a manual payout as sent
+export const markPaidOut = async (req: Request, res: Response): Promise<void> => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    res.status(400).json({ message: 'Invalid payment id' });
+    return;
+  }
+  const payment = await Payment.findOneAndUpdate(
+    { _id: req.params.id, payoutStatus: 'pending', status: 'succeeded' },
+    {
+      payoutStatus: 'paid_out',
+      paidOutAt: new Date(),
+      payoutReference: req.body.reference ? String(req.body.reference).slice(0, 200) : undefined,
+    },
+    { returnDocument: 'after' }
+  );
+  if (!payment) {
+    res.status(409).json({ message: 'This payout is not pending' });
+    return;
+  }
+  await notifyProvider(payment.provider, {
+    type: 'payout',
+    title: 'Payout sent',
+    body: `$${payment.providerAmount} has been paid out to you.`,
+    link: '/dashboard/provider',
+  });
+  res.json(payment);
 };

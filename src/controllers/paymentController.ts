@@ -7,11 +7,21 @@ import Service from '../models/Service';
 import Payment from '../models/Payment';
 import { getUser } from '../middleware/authMiddleware';
 import { getClientUrl } from '../config/env';
-import { CURRENCY, getProPriceId, getStripe, getWebhookSecret, toCents } from '../config/stripe';
+import {
+  CURRENCY,
+  getCommissionPercent,
+  getConnectCountry,
+  getConnectWebhookSecret,
+  getProPriceId,
+  getStripe,
+  getWebhookSecret,
+  toCents,
+} from '../config/stripe';
 import {
   applyBookingCheckout,
   applySubscription,
   recordSubscriptionInvoice,
+  applyConnectAccount,
 } from '../services/paymentService';
 
 const stripeError = (res: Response, error: any) => {
@@ -50,6 +60,13 @@ export const checkoutBooking = async (req: Request, res: Response): Promise<void
   ]);
   const clientUrl = getClientUrl();
 
+  // If the provider finished Stripe Connect onboarding, Stripe sends them their share
+  // automatically and the platform keeps the commission as an application fee.
+  // Otherwise the platform collects everything and the admin pays the provider manually.
+  const amountCents = toCents(booking.price);
+  const useConnect = Boolean(provider?.payoutsEnabled && provider.stripeAccountId);
+  const payoutMethod = useConnect ? 'connect' : 'manual';
+
   try {
     const session = await getStripe().checkout.sessions.create({
       mode: 'payment',
@@ -60,7 +77,7 @@ export const checkoutBooking = async (req: Request, res: Response): Promise<void
           quantity: 1,
           price_data: {
             currency: CURRENCY,
-            unit_amount: toCents(booking.price),
+            unit_amount: amountCents,
             product_data: {
               name: `${service?.name || 'Home service'} by ${provider?.businessName || 'Home Hero provider'}`,
               description: `${new Date(booking.date).toDateString()} at ${booking.time}`,
@@ -68,8 +85,16 @@ export const checkoutBooking = async (req: Request, res: Response): Promise<void
           },
         },
       ],
-      metadata: { type: 'booking', bookingId: String(booking._id), customerId: String(user._id) },
-      payment_intent_data: { metadata: { type: 'booking', bookingId: String(booking._id) } },
+      metadata: { type: 'booking', bookingId: String(booking._id), customerId: String(user._id), payoutMethod },
+      payment_intent_data: {
+        metadata: { type: 'booking', bookingId: String(booking._id) },
+        ...(useConnect
+          ? {
+              application_fee_amount: Math.round((amountCents * getCommissionPercent()) / 100),
+              transfer_data: { destination: provider!.stripeAccountId! },
+            }
+          : {}),
+      },
       // Sessions expire after 30 minutes so a stale page can't pay an old booking.
       expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
       success_url: `${clientUrl}/dashboard/customer?success=true&booking_id=${booking._id}&session_id={CHECKOUT_SESSION_ID}`,
@@ -215,22 +240,38 @@ export const getMyPayments = async (req: Request, res: Response): Promise<void> 
     payments,
     totals:
       user.role === 'provider'
-        ? { earned: succeeded.reduce((s, p) => s + (p.providerAmount || 0), 0) }
+        ? {
+            earned: succeeded.reduce((s, p) => s + (p.providerAmount || 0), 0),
+            // Earned but not yet paid out by the admin (manual payouts only).
+            pendingPayout: succeeded
+              .filter((p) => p.payoutStatus === 'pending')
+              .reduce((s, p) => s + (p.providerAmount || 0), 0),
+          }
         : { spent: succeeded.reduce((s, p) => s + p.amount, 0) },
   });
 };
 
 // POST /api/payments/webhook  (Stripe only — mounted with a raw body parser)
 export const stripeWebhook = async (req: Request, res: Response): Promise<void> => {
-  let event: Stripe.Event;
-  try {
-    event = getStripe().webhooks.constructEvent(
-      req.body as Buffer,
-      req.headers['stripe-signature'] as string,
-      getWebhookSecret()
-    );
-  } catch (err: any) {
-    res.status(400).send(`Webhook signature verification failed: ${err.message}`);
+  // Platform events and Connect (connected account) events can be sent to this same
+  // URL from two webhook endpoints in Stripe, each with its own signing secret.
+  const secrets = [getWebhookSecret(), getConnectWebhookSecret()].filter(Boolean) as string[];
+  let event: Stripe.Event | null = null;
+  let lastError = '';
+  for (const secret of secrets) {
+    try {
+      event = getStripe().webhooks.constructEvent(
+        req.body as Buffer,
+        req.headers['stripe-signature'] as string,
+        secret
+      );
+      break;
+    } catch (err: any) {
+      lastError = err.message;
+    }
+  }
+  if (!event) {
+    res.status(400).send(`Webhook signature verification failed: ${lastError}`);
     return;
   }
 
@@ -252,6 +293,9 @@ export const stripeWebhook = async (req: Request, res: Response): Promise<void> 
       case 'customer.subscription.deleted':
         await applySubscription(event.data.object as Stripe.Subscription);
         break;
+      case 'account.updated':
+        await applyConnectAccount(event.data.object as Stripe.Account);
+        break;
       case 'invoice.paid':
         await recordSubscriptionInvoice(event.data.object as Stripe.Invoice);
         break;
@@ -263,5 +307,84 @@ export const stripeWebhook = async (req: Request, res: Response): Promise<void> 
     // A 500 makes Stripe retry later, which is what we want for transient errors.
     console.error(`Webhook ${event.type} failed:`, error);
     res.status(500).json({ message: 'Webhook handler failed' });
+  }
+};
+
+// ---------- Stripe Connect: automatic payouts to providers ----------
+
+const loadProvider = async (req: Request, res: Response) => {
+  const provider = await Provider.findOne({ user: getUser(req)._id });
+  if (!provider) res.status(404).json({ message: 'Provider profile not found' });
+  return provider;
+};
+
+// POST /api/payments/connect/onboard  (provider)
+// Creates the provider's Stripe Express account (once) and returns a Stripe-hosted
+// onboarding link where they add their bank details and identity information.
+export const connectOnboard = async (req: Request, res: Response): Promise<void> => {
+  const user = getUser(req);
+  const provider = await loadProvider(req, res);
+  if (!provider) return;
+  const clientUrl = getClientUrl();
+  try {
+    const stripe = getStripe();
+    if (!provider.stripeAccountId) {
+      const account = await stripe.accounts.create({
+        type: 'express',
+        country: getConnectCountry(),
+        email: user.email,
+        business_profile: { name: provider.businessName, product_description: 'Home services via Home Hero' },
+        capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
+        metadata: { providerId: String(provider._id), userId: String(user._id) },
+      });
+      provider.stripeAccountId = account.id;
+      await provider.save();
+    }
+    const link = await stripe.accountLinks.create({
+      account: provider.stripeAccountId,
+      type: 'account_onboarding',
+      refresh_url: `${clientUrl}/dashboard/provider?connect=refresh`,
+      return_url: `${clientUrl}/dashboard/provider?connect=return`,
+    });
+    res.json({ url: link.url });
+  } catch (error) {
+    stripeError(res, error);
+  }
+};
+
+// GET /api/payments/connect/status  (provider) — refreshes and returns payout status
+export const connectStatus = async (req: Request, res: Response): Promise<void> => {
+  const provider = await loadProvider(req, res);
+  if (!provider) return;
+  if (!provider.stripeAccountId) {
+    res.json({ connected: false, payoutsEnabled: false, detailsSubmitted: false });
+    return;
+  }
+  try {
+    const account = await getStripe().accounts.retrieve(provider.stripeAccountId);
+    await applyConnectAccount(account);
+    res.json({
+      connected: true,
+      payoutsEnabled: Boolean(account.charges_enabled && account.payouts_enabled),
+      detailsSubmitted: Boolean(account.details_submitted),
+    });
+  } catch (error) {
+    stripeError(res, error);
+  }
+};
+
+// POST /api/payments/connect/dashboard  (provider) — link to their Stripe Express dashboard
+export const connectDashboard = async (req: Request, res: Response): Promise<void> => {
+  const provider = await loadProvider(req, res);
+  if (!provider) return;
+  if (!provider.stripeAccountId) {
+    res.status(409).json({ message: 'Set up payouts first' });
+    return;
+  }
+  try {
+    const link = await getStripe().accounts.createLoginLink(provider.stripeAccountId);
+    res.json({ url: link.url });
+  } catch (error) {
+    stripeError(res, error);
   }
 };

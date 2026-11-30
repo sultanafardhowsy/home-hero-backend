@@ -78,3 +78,44 @@ Stripe Connect (automatic payouts) is planned for phase 4.
 4. Production: add a webhook endpoint `https://<your-api>/api/payments/webhook` with the events
    `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `customer.subscription.created`,
    `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`.
+
+## Phase 4: reviews, notifications, admin tools, payouts
+
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| POST | `/api/bookings/:id/review` | customer | `{ rating 1-5, comment? }`, once, only when `Completed` |
+| GET | `/api/providers/:id/reviews` | public | updates `rating` / `reviewCount` on the provider |
+| PATCH | `/api/reviews/:id/reply` | provider | public reply to a review |
+| PATCH | `/api/reviews/:id/visibility` | admin | `{ hidden }`, hidden reviews don't count |
+| GET | `/api/notifications` | logged in | `{ notifications, unreadCount }` |
+| PATCH | `/api/notifications/:id/read`, `/read-all` | logged in | |
+| GET | `/api/admin/users?role=&q=` | admin | providers include their profile |
+| PATCH | `/api/admin/users/:id` | admin | `{ suspended }` — blocks login and hides providers |
+| PATCH | `/api/admin/providers/:id` | admin | `{ verified }` — Verified badge |
+| GET | `/api/admin/bookings?status=&page=` | admin | |
+| GET | `/api/admin/payouts` | admin | earnings waiting for a manual payout |
+| PATCH | `/api/admin/payments/:id/payout` | admin | `{ reference? }` mark a manual payout as sent |
+| POST | `/api/payments/connect/onboard` | provider | Stripe-hosted payout setup link |
+| GET | `/api/payments/connect/status` | provider | |
+| POST | `/api/payments/connect/dashboard` | provider | link to the Stripe Express dashboard |
+
+**Notifications** are saved in MongoDB (kept 90 days) and pushed live over socket.io as a `notification`
+event to every tab of that user. They are sent for new requests, accept/decline/cancel, job progress,
+payments, refunds, reviews, plan changes, payouts and account changes.
+
+**Payouts**
+
+- If a provider has finished Stripe Connect onboarding, each booking is charged with
+  `application_fee_amount` (the commission) and `transfer_data.destination` (the provider), so Stripe
+  pays the provider automatically. Refunds reverse the transfer and the fee.
+- Otherwise the platform keeps the full payment, the provider's share is recorded as a `pending`
+  payout, and the admin pays it (e.g. bank transfer or mobile money) and marks it paid.
+
+**Stripe Connect setup**
+
+1. In the Stripe dashboard, enable Connect and choose Express accounts.
+2. Add a second webhook endpoint to the same URL, set to "Events on connected accounts", with the
+   `account.updated` event. Put its signing secret in `STRIPE_CONNECT_WEBHOOK_SECRET`
+   (locally: `stripe listen --forward-connect-to localhost:5000/api/payments/webhook`).
+3. Set `STRIPE_CONNECT_COUNTRY` to the country your providers are in. Stripe must support both your
+   platform's country and the providers' country for Connect.

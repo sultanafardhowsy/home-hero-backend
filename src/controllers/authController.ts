@@ -72,6 +72,10 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
   try {
     const user = await User.findOne({ email });
     if (user && password && (await bcrypt.compare(String(password), user.password))) {
+      if (user.suspended) {
+        res.status(403).json({ code: 'SUSPENDED', message: 'Your account has been suspended. Please contact support.' });
+        return;
+      }
       res.json(toAuthResponse(user));
     } else {
       res.status(401).json({ message: 'Invalid email or password' });

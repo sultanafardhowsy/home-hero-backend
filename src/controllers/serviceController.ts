@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import Service from '../models/Service';
 import Provider from '../models/Provider';
-import { PUBLIC_PROVIDER_USER_FIELDS, escapeRegex } from './providerController';
+import { PUBLIC_PROVIDER_USER_FIELDS, PRIVATE_PROVIDER_FIELDS, escapeRegex } from './providerController';
 
 // GET /api/services  (public)
 export const getServices = async (req: Request, res: Response): Promise<void> => {
@@ -32,8 +32,10 @@ export const getServiceProviders = async (req: Request, res: Response): Promise<
     const matchSkill = (value: string) => new RegExp(`^${escapeRegex(value)}$`, 'i');
     const providers = await Provider.find({
       availability: true,
+      suspended: { $ne: true },
       skills: { $in: [matchSkill(service.category), matchSkill(service.name)] },
     })
+      .select(PRIVATE_PROVIDER_FIELDS)
       .populate('user', PUBLIC_PROVIDER_USER_FIELDS)
       .sort({ plan: -1, rating: -1 }); // Pro providers first, then best rated
 

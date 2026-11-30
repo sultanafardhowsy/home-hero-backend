@@ -6,6 +6,8 @@ import { FREE_PLAN_SERVICE_LIMIT } from '../config/env';
 
 // Never expose password hashes or other private user fields.
 export const PUBLIC_PROVIDER_USER_FIELDS = 'name email';
+// Billing and moderation fields that only the provider and admins should see.
+export const PRIVATE_PROVIDER_FIELDS = '-stripeCustomerId -stripeAccountId -inactiveSkills -suspended -planExpiresAt';
 
 export const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -16,7 +18,7 @@ export const serviceLimitFor = (plan?: string) =>
 export const getProviders = async (req: Request, res: Response): Promise<void> => {
   try {
     const { skill, area, q, minPrice, maxPrice } = req.query;
-    const filter: Record<string, any> = { availability: true };
+    const filter: Record<string, any> = { availability: true, suspended: { $ne: true } };
 
     if (skill) filter.skills = new RegExp(`^${escapeRegex(String(skill))}$`, 'i');
     if (area) filter.serviceArea = new RegExp(escapeRegex(String(area)), 'i');
@@ -31,6 +33,7 @@ export const getProviders = async (req: Request, res: Response): Promise<void> =
     filter['skills.0'] = { $exists: true };
 
     const providers = await Provider.find(filter)
+      .select(PRIVATE_PROVIDER_FIELDS)
       .populate('user', PUBLIC_PROVIDER_USER_FIELDS)
       .sort({ plan: -1, rating: -1 })
       .limit(50);
@@ -48,10 +51,9 @@ export const getProviderById = async (req: Request, res: Response): Promise<void
       res.status(400).json({ message: 'Invalid provider id' });
       return;
     }
-    const provider = await Provider.findById(req.params.id).populate(
-      'user',
-      PUBLIC_PROVIDER_USER_FIELDS
-    );
+    const provider = await Provider.findOne({ _id: req.params.id, suspended: { $ne: true } })
+      .select(PRIVATE_PROVIDER_FIELDS)
+      .populate('user', PUBLIC_PROVIDER_USER_FIELDS);
     if (!provider) {
       res.status(404).json({ message: 'Provider not found' });
       return;

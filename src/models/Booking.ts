@@ -48,6 +48,7 @@ const bookingSchema = new mongoose.Schema(
     providerEarnings: { type: Number },
     stripeSessionId: { type: String },
     refundedAt: { type: Date },
+    reviewed: { type: Boolean, default: false },
     completedAt: { type: Date },
     statusHistory: [
       {

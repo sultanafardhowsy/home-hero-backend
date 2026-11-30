@@ -6,6 +6,30 @@ import Service from '../models/Service';
 import { getUser, Role } from '../middleware/authMiddleware';
 import { emitToBooking } from '../socket';
 import { refundBooking } from '../services/paymentService';
+import { notifyProvider, notifyUser } from '../services/notificationService';
+
+// Tells the other side of the booking what just happened.
+const STATUS_MESSAGES: Partial<Record<BookingStatus, { type: string; title: string; body: string }>> = {
+  Accepted: { type: 'booking_accepted', title: 'Your request was accepted', body: 'Pay now to confirm the booking.' },
+  'On the Way': { type: 'booking_update', title: 'Your provider is on the way', body: 'They will arrive soon.' },
+  'In Progress': { type: 'booking_update', title: 'Work has started', body: 'Your provider has started the job.' },
+  Completed: { type: 'booking_completed', title: 'Job completed', body: 'How did it go? Leave a review.' },
+};
+
+const notifyStatusChange = async (booking: any, to: BookingStatus, actingAs: Role, actorName: string) => {
+  if (to === 'Cancelled') {
+    const input = {
+      type: 'booking_cancelled',
+      title: actingAs === 'provider' && booking.paidAt == null ? 'Your request was declined' : 'A booking was cancelled',
+      body: `${actorName} cancelled the booking${booking.cancelReason ? `: ${booking.cancelReason}` : '.'}${booking.paidAt ? ' A full refund has been issued.' : ''}`,
+    };
+    if (actingAs !== 'customer') await notifyUser(booking.customer, { ...input, link: '/dashboard/customer' });
+    if (actingAs !== 'provider') await notifyProvider(booking.provider, { ...input, link: '/dashboard/provider' });
+    return;
+  }
+  const msg = STATUS_MESSAGES[to];
+  if (msg) await notifyUser(booking.customer, { ...msg, link: '/dashboard/customer' });
+};
 
 // Who may move a booking from one status to another.
 // 'Paid' is deliberately missing: only the Stripe payment webhook may set it.
@@ -87,7 +111,7 @@ export const createBooking = async (req: Request, res: Response): Promise<void> 
       res.status(400).json({ message: 'You cannot book yourself' });
       return;
     }
-    if (!provider.availability) {
+    if (!provider.availability || provider.suspended) {
       res.status(409).json({ message: 'This provider is not taking new jobs right now' });
       return;
     }
@@ -124,6 +148,12 @@ export const createBooking = async (req: Request, res: Response): Promise<void> 
       statusHistory: [{ status: 'Pending', by: user._id }],
     });
 
+    await notifyUser(provider.user, {
+      type: 'booking_request',
+      title: `New ${service.name} request`,
+      body: `${user.name} wants you on ${bookingDate.toDateString()} at ${time}.`,
+      link: '/dashboard/provider',
+    });
     res.status(201).json(booking);
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -241,6 +271,7 @@ export const updateBookingStatus = async (req: Request, res: Response): Promise<
     }
 
     emitToBooking(String(updated._id), 'booking_status', { bookingId: updated._id, status: to });
+    await notifyStatusChange(updated, to, actingAs, user.name);
     res.json(refundError ? { ...updated.toObject(), refundError } : updated);
   } catch (error: any) {
     res.status(500).json({ message: error.message });

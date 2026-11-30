@@ -38,6 +38,12 @@ const providerSchema = new mongoose.Schema(
     // Services hidden when a Pro plan ends; restored if the provider upgrades again.
     inactiveSkills: { type: [String], default: [] },
     stripeCustomerId: { type: String },
+    // Stripe Connect Express account used to pay this provider automatically.
+    stripeAccountId: { type: String },
+    payoutsEnabled: { type: Boolean, default: false },
+    // Set by admins.
+    verified: { type: Boolean, default: false },
+    suspended: { type: Boolean, default: false },
   },
   {
     timestamps: true,

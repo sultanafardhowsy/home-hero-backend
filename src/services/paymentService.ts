@@ -10,6 +10,29 @@ import Subscription from '../models/Subscription';
 import { getStripe, fromCents, getCommissionPercent, toCents } from '../config/stripe';
 import { FREE_PLAN_SERVICE_LIMIT } from '../config/env';
 import { emitToBooking } from '../socket';
+import { notifyProvider, notifyUser } from './notificationService';
+
+// Refunds a booking payment. Connect payments also take back the provider's
+// transfer and the platform fee, so nobody keeps money for a refunded job.
+const refundPayment = async (payment: any) => {
+  const connect = payment.payoutMethod === 'connect';
+  const refund = await getStripe().refunds.create({
+    payment_intent: payment.paymentIntentId,
+    ...(connect ? { reverse_transfer: true, refund_application_fee: true } : {}),
+  });
+  payment.status = 'refunded';
+  payment.refundId = refund.id;
+  if (payment.payoutStatus === 'pending') payment.payoutStatus = 'not_due';
+  await payment.save();
+  await Booking.updateOne({ _id: payment.booking }, { $set: { refundedAt: new Date() } });
+  await notifyUser(payment.customer, {
+    type: 'refund',
+    title: 'Refund issued',
+    body: `Your payment of $${payment.amount} has been refunded. It can take 5–10 days to appear.`,
+    link: '/dashboard/customer',
+  });
+  return refund;
+};
 
 // Subscription statuses that keep Pro features on. past_due is a grace period
 // while Stripe retries the card; Stripe moves it to canceled/unpaid if retries fail.
@@ -43,6 +66,7 @@ export const applyBookingCheckout = async (
   const amountCents = session.amount_total ?? 0;
   const paymentIntentId = idOf(session.payment_intent as any);
   const { platformFee, providerAmount } = splitBookingAmount(amountCents);
+  const payoutMethod = session.metadata?.payoutMethod === 'connect' ? 'connect' : 'manual';
 
   // Create the payment record first; the unique stripeRef stops double-processing.
   let payment: any;
@@ -58,6 +82,9 @@ export const applyBookingCheckout = async (
       currency: session.currency || 'usd',
       stripeRef: session.id,
       paymentIntentId: paymentIntentId ?? null,
+      payoutMethod,
+      // Connect payments are transferred by Stripe automatically; manual ones wait for the admin.
+      payoutStatus: payoutMethod === 'connect' ? 'transferred' : 'pending',
     });
   } catch (err: any) {
     if (err?.code === 11000) return { ok: true, status: 'already_paid' };
@@ -85,18 +112,18 @@ export const applyBookingCheckout = async (
 
   if (updated) {
     emitToBooking(String(updated._id), 'booking_status', { bookingId: updated._id, status: 'Paid' });
+    await notifyProvider(updated.provider, {
+      type: 'booking_paid',
+      title: 'Booking paid',
+      body: `The customer paid $${fromCents(amountCents)}. You earn $${providerAmount} for this job.`,
+      link: '/dashboard/provider',
+    });
     return { ok: true, status: 'paid' };
   }
 
   // The booking was cancelled (or changed) while the customer was paying, or the
   // amount doesn't match. Give the money back instead of keeping it.
-  if (paymentIntentId) {
-    const refund = await getStripe().refunds.create({ payment_intent: paymentIntentId });
-    payment.status = 'refunded';
-    payment.refundId = refund.id;
-    await payment.save();
-    await Booking.updateOne({ _id: booking._id }, { $set: { refundedAt: new Date() } });
-  }
+  if (paymentIntentId) await refundPayment(payment);
   return { ok: true, status: 'refunded' };
 };
 
@@ -104,12 +131,23 @@ export const applyBookingCheckout = async (
 export const refundBooking = async (bookingId: any) => {
   const payment = await Payment.findOne({ booking: bookingId, type: 'booking', status: 'succeeded' });
   if (!payment?.paymentIntentId) return null;
-  const refund = await getStripe().refunds.create({ payment_intent: payment.paymentIntentId });
-  payment.status = 'refunded';
-  payment.refundId = refund.id;
-  await payment.save();
-  await Booking.updateOne({ _id: bookingId }, { $set: { refundedAt: new Date() } });
-  return refund;
+  return refundPayment(payment);
+};
+
+// Called for account.updated and when the provider returns from Stripe onboarding.
+// A provider is paid automatically only once Stripe allows both charges and payouts.
+export const applyConnectAccount = async (account: Stripe.Account) => {
+  const provider = await Provider.findOne({ stripeAccountId: account.id });
+  if (!provider) return null;
+  const enabled = Boolean(account.charges_enabled && account.payouts_enabled);
+  if (provider.payoutsEnabled !== enabled) {
+    provider.payoutsEnabled = enabled;
+    await provider.save();
+    await notifyUser(provider.user, enabled
+      ? { type: 'payout', title: 'Payouts are set up', body: 'You will now be paid automatically for every booking.', link: '/dashboard/provider' }
+      : { type: 'payout', title: 'Payouts need attention', body: 'Stripe needs more information before it can pay you.', link: '/dashboard/provider' });
+  }
+  return provider;
 };
 
 // Switches a provider between free and pro, hiding or restoring extra services.
@@ -125,9 +163,15 @@ export const setProviderPlan = async (providerId: any, plan: 'free' | 'pro', exp
     provider.skills = provider.skills.slice(0, FREE_PLAN_SERVICE_LIMIT);
     provider.inactiveSkills = [...new Set([...(provider.inactiveSkills || []), ...extra])];
   }
+  const changed = provider.plan !== plan;
   provider.plan = plan;
   provider.planExpiresAt = expiresAt ?? null;
   await provider.save();
+  if (changed) {
+    await notifyUser(provider.user, plan === 'pro'
+      ? { type: 'plan', title: 'Welcome to Pro!', body: 'You can now offer unlimited services.', link: '/dashboard/provider' }
+      : { type: 'plan', title: 'Your Pro plan has ended', body: 'Extra services are hidden until you upgrade again.', link: '/pricing' });
+  }
   return provider;
 };
 

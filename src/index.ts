@@ -11,6 +11,8 @@ import bookingRoutes from './routes/bookingRoutes';
 import serviceRoutes from './routes/serviceRoutes';
 import providerRoutes from './routes/providerRoutes';
 import adminRoutes from './routes/adminRoutes';
+import reviewRoutes from './routes/reviewRoutes';
+import notificationRoutes from './routes/notificationRoutes';
 import aiRoutes from './routes/aiRoutes';
 import paymentRoutes from './routes/paymentRoutes';
 import { stripeWebhook } from './controllers/paymentController';
@@ -27,12 +29,20 @@ app.use(cors({ origin: getAllowedOrigins(), credentials: true }));
 app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), stripeWebhook);
 
 app.use(express.json({ limit: '1mb' }));
+// Express 5 leaves req.body undefined when a request has no body; default it so
+// handlers can safely read optional fields.
+app.use((req, _res, next) => {
+  if (req.body === undefined) req.body = {};
+  next();
+});
 
 app.use('/api/auth', authRoutes);
 app.use('/api/services', serviceRoutes);
 app.use('/api/providers', providerRoutes);
 app.use('/api/bookings', bookingRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/reviews', reviewRoutes);
+app.use('/api/notifications', notificationRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/payments', paymentRoutes);
 

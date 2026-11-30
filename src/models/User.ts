@@ -26,6 +26,8 @@ const userSchema = new mongoose.Schema(
     address: {
       type: String,
     },
+    // Suspended users cannot log in or use the API.
+    suspended: { type: Boolean, default: false },
   },
   {
     timestamps: true,

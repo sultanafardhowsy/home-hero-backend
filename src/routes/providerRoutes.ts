@@ -5,6 +5,7 @@ import {
   getMyProfile,
   updateMyProfile,
 } from '../controllers/providerController';
+import { getProviderReviews } from '../controllers/reviewController';
 import { protect, requireRole } from '../middleware/authMiddleware';
 
 const router = express.Router();
@@ -16,5 +17,6 @@ router.put('/me', protect, requireRole('provider'), updateMyProfile);
 
 router.get('/', getProviders);
 router.get('/:id', getProviderById);
+router.get('/:id/reviews', getProviderReviews);
 
 export default router;

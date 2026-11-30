@@ -19,6 +19,15 @@ export const getWebhookSecret = (): string => {
   return secret;
 };
 
+// Optional: signing secret of a second webhook endpoint that listens to
+// events on connected accounts (needed for account.updated with Connect).
+export const getConnectWebhookSecret = (): string | undefined =>
+  process.env.STRIPE_CONNECT_WEBHOOK_SECRET || undefined;
+
+// Two-letter country for new provider payout accounts. Must be a country Stripe
+// supports for Connect, e.g. US, GB, CA, AU, SG, IN (invite-only), etc.
+export const getConnectCountry = (): string => (process.env.STRIPE_CONNECT_COUNTRY || 'US').toUpperCase();
+
 export const getProPriceId = (): string => {
   const id = process.env.STRIPE_PRO_PRICE_ID;
   if (!id) throw new Error('STRIPE_PRO_PRICE_ID is not set. Create a recurring Price in Stripe and add its id.');

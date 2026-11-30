@@ -14,6 +14,11 @@ export const emitToBooking = (bookingId: string, event: string, payload: unknown
   io?.to(String(bookingId)).emit(event, payload);
 };
 
+// Pushes an event to every open tab of one user (e.g. a new notification).
+export const emitToUser = (userId: string, event: string, payload: unknown) => {
+  io?.to(`user:${userId}`).emit(event, payload);
+};
+
 // Returns the booking's two participants (as User ids) if `user` is one of them.
 const getParticipants = async (bookingId: string, user: AuthUser) => {
   if (!mongoose.isValidObjectId(bookingId)) return null;
@@ -37,13 +42,14 @@ export const setupSocket = (server: HttpServer) => {
   io.use(async (socket, next) => {
     const token = socket.handshake.auth?.token;
     const user = token ? await verifyJwt(String(token)) : null;
-    if (!user) return next(new Error('Unauthorized'));
+    if (!user || user.suspended) return next(new Error('Unauthorized'));
     (socket.data as any).user = user;
     next();
   });
 
   io.on('connection', (socket: Socket) => {
     const user: AuthUser = (socket.data as any).user;
+    socket.join(`user:${user._id}`);
 
     // Only the booking's customer and provider may join its room.
     socket.on('join_booking_room', async (bookingId) => {

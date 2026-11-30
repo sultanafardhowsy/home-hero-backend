@@ -10,6 +10,7 @@ export interface AuthUser {
   name: string;
   email: string;
   role: Role;
+  suspended?: boolean;
 }
 
 export const getUser = (req: Request): AuthUser => (req as any).user;
@@ -34,6 +35,10 @@ export const protect = async (req: Request, res: Response, next: NextFunction): 
   const user = await verifyJwt(header.split(' ')[1] as string);
   if (!user) {
     res.status(401).json({ message: 'Not authorized, token failed' });
+    return;
+  }
+  if (user.suspended) {
+    res.status(403).json({ code: 'SUSPENDED', message: 'Your account has been suspended. Please contact support.' });
     return;
   }
 

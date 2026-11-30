@@ -19,6 +19,12 @@ const paymentSchema = new mongoose.Schema(
     stripeRef: { type: String, required: true, unique: true },
     paymentIntentId: { type: String },
     refundId: { type: String },
+    // How the provider gets their share: 'connect' = Stripe transfers it automatically,
+    // 'manual' = the admin pays it out and marks it paid here.
+    payoutMethod: { type: String, enum: ['connect', 'manual'] },
+    payoutStatus: { type: String, enum: ['pending', 'transferred', 'paid_out', 'not_due'] },
+    paidOutAt: { type: Date },
+    payoutReference: { type: String, maxlength: 200 },
   },
   { timestamps: true }
 );
