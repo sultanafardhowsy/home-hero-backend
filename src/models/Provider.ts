@@ -6,40 +6,42 @@ const providerSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: true,
+      unique: true,
     },
     businessName: {
       type: String,
       required: true,
+      trim: true,
     },
+    // The service categories this provider offers (e.g. "Plumbing").
+    // Free plan: up to FREE_PLAN_SERVICE_LIMIT. Pro plan: unlimited.
     skills: {
       type: [String],
-      required: true,
+      default: [],
     },
-    experience: {
+    bio: { type: String, maxlength: 1000 },
+    experience: { type: String },
+    certifications: { type: [String] },
+    serviceArea: { type: String, trim: true },
+    // Hourly / call-out rate in USD. Booking prices are taken from here, never from the client.
+    pricing: { type: Number, min: 0, default: 50 },
+    availability: { type: Boolean, default: true },
+    rating: { type: Number, default: 0 },
+    reviewCount: { type: Number, default: 0 },
+    // Platform plan. Set to 'pro' by the Stripe subscription webhook (phase 2).
+    plan: {
       type: String,
+      enum: ['free', 'pro'],
+      default: 'free',
     },
-    certifications: {
-      type: [String],
-    },
-    serviceArea: {
-      type: String,
-    },
-    pricing: {
-      type: Number,
-    },
-    availability: {
-      type: Boolean,
-      default: true,
-    },
-    rating: {
-      type: Number,
-      default: 0,
-    },
+    planExpiresAt: { type: Date },
   },
   {
     timestamps: true,
   }
 );
+
+providerSchema.index({ skills: 1, availability: 1 });
 
 const Provider = mongoose.model('Provider', providerSchema);
 export default Provider;

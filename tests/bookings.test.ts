@@ -1,39 +1,151 @@
 import request from 'supertest';
 import { app } from '../src/index';
+import Booking from '../src/models/Booking';
+import { register, createService, setupProvider, tomorrow, auth, makeAdmin } from './helpers';
 
-describe('Booking Endpoints', () => {
-  let token: string;
+describe('Booking flow', () => {
+  let customer: { token: string; id: string };
+  let provider: { token: string; id: string; providerId: string };
   let serviceId: string;
-  let bookingId: string;
 
-  beforeAll(async () => {
-    // 1. Register a provider
-    const providerRes = await request(app).post('/api/auth/register').send({
-      name: 'Test Provider',
-      email: 'provider@example.com',
-      password: 'password123',
-      role: 'provider'
-    });
-
-    // 2. Register a customer and get token
-    const customerRes = await request(app).post('/api/auth/register').send({
-      name: 'Test Customer',
-      email: 'customer@example.com',
-      password: 'password123',
-      role: 'customer'
-    });
-    token = customerRes.body.token;
+  beforeEach(async () => {
+    serviceId = String((await createService('Plumbing'))._id);
+    provider = await setupProvider('Plumbing', 80);
+    customer = await register('customer');
   });
 
-  it('should fail to create booking without auth token', async () => {
-    const res = await request(app)
+  const book = (overrides: Record<string, unknown> = {}) =>
+    request(app)
       .post('/api/bookings')
+      .set(auth(customer.token))
       .send({
-        serviceId: 'dummy_id',
-        date: new Date().toISOString(),
-        time: '10:00 AM'
+        providerId: provider.providerId,
+        serviceId,
+        date: tomorrow(),
+        time: '10:00',
+        address: '12 Main Road',
+        ...overrides,
       });
 
-    expect(res.statusCode).toEqual(401);
+  const setStatus = (token: string, id: string, status: string) =>
+    request(app).patch(`/api/bookings/${id}/status`).set(auth(token)).send({ status });
+
+  it('rejects bookings without a token', async () => {
+    const res = await request(app).post('/api/bookings').send({});
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('uses the provider price, ignoring a price sent by the client', async () => {
+    const res = await book({ price: 1 });
+    expect(res.statusCode).toBe(201);
+    expect(res.body.price).toBe(80);
+    expect(res.body.status).toBe('Pending');
+  });
+
+  it('refuses a provider that does not offer the service', async () => {
+    const other = String((await createService('Painting'))._id);
+    const res = await book({ serviceId: other });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('refuses dates in the past', async () => {
+    const res = await book({ date: '2020-01-01' });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('refuses a duplicate open request', async () => {
+    await book();
+    const res = await book();
+    expect(res.statusCode).toBe(409);
+  });
+
+  it('providers cannot create bookings', async () => {
+    const res = await request(app)
+      .post('/api/bookings')
+      .set(auth(provider.token))
+      .send({ providerId: provider.providerId, serviceId, date: tomorrow(), time: '10:00', address: 'x' });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('provider accepts, then completes only after payment', async () => {
+    const { body: booking } = await book();
+
+    expect((await setStatus(provider.token, booking._id, 'Accepted')).statusCode).toBe(200);
+    // Cannot skip the payment step.
+    expect((await setStatus(provider.token, booking._id, 'Completed')).statusCode).toBe(409);
+
+    // Simulate the Stripe webhook (phase 2) marking it paid.
+    await Booking.updateOne({ _id: booking._id }, { status: 'Paid' });
+
+    expect((await setStatus(provider.token, booking._id, 'In Progress')).statusCode).toBe(200);
+    const done = await setStatus(provider.token, booking._id, 'Completed');
+    expect(done.statusCode).toBe(200);
+    expect(done.body.completedAt).toBeTruthy();
+    expect(done.body.statusHistory.map((h: any) => h.status)).toEqual([
+      'Pending',
+      'Accepted',
+      'In Progress',
+      'Completed',
+    ]);
+  });
+
+  it('nobody can set Paid through the status endpoint', async () => {
+    const { body: booking } = await book();
+    await setStatus(provider.token, booking._id, 'Accepted');
+    const res = await setStatus(customer.token, booking._id, 'Paid');
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('customer cannot accept their own request', async () => {
+    const { body: booking } = await book();
+    const res = await setStatus(customer.token, booking._id, 'Accepted');
+    expect(res.statusCode).toBe(409);
+  });
+
+  it('customer can cancel before payment and records who cancelled', async () => {
+    const { body: booking } = await book();
+    const res = await request(app)
+      .patch(`/api/bookings/${booking._id}/status`)
+      .set(auth(customer.token))
+      .send({ status: 'Cancelled', reason: 'Fixed it myself' });
+    expect(res.statusCode).toBe(200);
+    expect(res.body.cancelledBy).toBe('customer');
+    expect(res.body.cancelReason).toBe('Fixed it myself');
+  });
+
+  it('other users cannot see or change a booking', async () => {
+    const { body: booking } = await book();
+    const stranger = await register('customer');
+    const otherProvider = await setupProvider('Plumbing');
+
+    expect((await request(app).get(`/api/bookings/${booking._id}`).set(auth(stranger.token))).statusCode).toBe(403);
+    expect((await setStatus(otherProvider.token, booking._id, 'Accepted')).statusCode).toBe(403);
+  });
+
+  it('lists bookings for each side without leaking password hashes', async () => {
+    await book();
+    const mine = await request(app).get('/api/bookings').set(auth(customer.token));
+    expect(mine.body).toHaveLength(1);
+    expect(mine.body[0].provider.businessName).toBe('Fix-It Co');
+
+    const jobs = await request(app).get('/api/bookings').set(auth(provider.token));
+    expect(jobs.body).toHaveLength(1);
+    expect(jobs.body[0].customer.email).toBeTruthy();
+    expect(jobs.body[0].customer.password).toBeUndefined();
+  });
+
+  it('admin stats count bookings and paid revenue', async () => {
+    const { body: booking } = await book();
+    await Booking.updateOne({ _id: booking._id }, { status: 'Paid' });
+    const admin = await makeAdmin();
+
+    const res = await request(app).get('/api/admin/stats').set(auth(admin.token));
+    expect(res.statusCode).toBe(200);
+    expect(res.body.activeBookings).toBe(1);
+    expect(res.body.totalRevenue).toBe(80);
+    expect(res.body.totalProviders).toBe(1);
+
+    const denied = await request(app).get('/api/admin/stats').set(auth(customer.token));
+    expect(denied.statusCode).toBe(403);
   });
 });

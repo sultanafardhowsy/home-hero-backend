@@ -1,49 +1,91 @@
-import { Server as SocketIOServer } from 'socket.io';
+import { Server as SocketIOServer, Socket } from 'socket.io';
 import { Server as HttpServer } from 'http';
+import mongoose from 'mongoose';
 import Message from './models/Message';
+import Booking from './models/Booking';
+import Provider from './models/Provider';
+import { AuthUser, verifyJwt } from './middleware/authMiddleware';
+import { getAllowedOrigins } from './config/env';
+
+let io: SocketIOServer | null = null;
+
+// Lets controllers push real-time events (e.g. booking status changes).
+export const emitToBooking = (bookingId: string, event: string, payload: unknown) => {
+  io?.to(String(bookingId)).emit(event, payload);
+};
+
+// Returns the booking's two participants (as User ids) if `user` is one of them.
+const getParticipants = async (bookingId: string, user: AuthUser) => {
+  if (!mongoose.isValidObjectId(bookingId)) return null;
+  const booking = await Booking.findById(bookingId);
+  if (!booking) return null;
+  const provider = await Provider.findById(booking.provider);
+  const customerUserId = String(booking.customer);
+  const providerUserId = provider ? String(provider.user) : '';
+  const me = String(user._id);
+  if (me !== customerUserId && me !== providerUserId && user.role !== 'admin') return null;
+  return { customerUserId, providerUserId };
+};
 
 export const setupSocket = (server: HttpServer) => {
-  const io = new SocketIOServer(server, {
-    cors: {
-      origin: '*', // For development, allow all. Change in production.
-      methods: ['GET', 'POST']
-    }
+  io = new SocketIOServer(server, {
+    cors: { origin: getAllowedOrigins(), methods: ['GET', 'POST'] },
   });
 
-  io.on('connection', (socket) => {
-    console.log(`User connected: ${socket.id}`);
+  // Every socket must log in with the same JWT the REST API uses:
+  // io(API_URL, { auth: { token } })
+  io.use(async (socket, next) => {
+    const token = socket.handshake.auth?.token;
+    const user = token ? await verifyJwt(String(token)) : null;
+    if (!user) return next(new Error('Unauthorized'));
+    (socket.data as any).user = user;
+    next();
+  });
 
-    // Join a room based on booking ID
-    socket.on('join_booking_room', (bookingId) => {
-      socket.join(bookingId);
-      console.log(`User with ID: ${socket.id} joined room: ${bookingId}`);
+  io.on('connection', (socket: Socket) => {
+    const user: AuthUser = (socket.data as any).user;
+
+    // Only the booking's customer and provider may join its room.
+    socket.on('join_booking_room', async (bookingId) => {
+      if (await getParticipants(String(bookingId), user)) {
+        socket.join(String(bookingId));
+      } else {
+        socket.emit('error_message', 'You are not part of this booking');
+      }
     });
 
-    // Handle sending message
     socket.on('send_message', async (data) => {
       try {
-        // Save to database
-        const message = await Message.create({
-          sender: data.sender,
-          receiver: data.receiver,
-          booking: data.bookingId,
-          content: data.content,
-        });
+        const bookingId = String(data?.bookingId || '');
+        const content = String(data?.content || '').trim();
+        if (!content || !socket.rooms.has(bookingId)) return;
 
-        // Broadcast to the room
-        socket.to(data.bookingId).emit('receive_message', message);
+        const participants = await getParticipants(bookingId, user);
+        if (!participants) return;
+
+        // Sender always comes from the token, never from the client.
+        const me = String(user._id);
+        const receiver =
+          me === participants.customerUserId ? participants.providerUserId : participants.customerUserId;
+
+        const message = await Message.create({
+          sender: user._id,
+          receiver,
+          booking: bookingId,
+          content: content.slice(0, 2000),
+        });
+        socket.to(bookingId).emit('receive_message', message);
       } catch (error) {
         console.error('Error saving message:', error);
       }
     });
 
-    // Handle live location tracking
+    // Live location is only relayed inside rooms the socket was allowed to join.
     socket.on('send_location', (data) => {
-      socket.to(data.bookingId).emit('receive_location', data.location);
-    });
-
-    socket.on('disconnect', () => {
-      console.log(`User disconnected: ${socket.id}`);
+      const bookingId = String(data?.bookingId || '');
+      if (socket.rooms.has(bookingId)) {
+        socket.to(bookingId).emit('receive_location', data.location);
+      }
     });
   });
 
