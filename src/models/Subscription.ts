@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 
+// Mirror of a provider's Stripe subscription to the Pro plan.
+// Stripe is the source of truth; this is kept in sync by the webhook.
 const subscriptionSchema = new mongoose.Schema(
   {
     provider: {
@@ -7,23 +9,17 @@ const subscriptionSchema = new mongoose.Schema(
       ref: 'Provider',
       required: true,
     },
-    stripeCustomerId: {
-      type: String,
-      required: true,
-    },
-    stripeSubscriptionId: {
-      type: String,
-    },
+    stripeCustomerId: { type: String, required: true },
+    stripeSubscriptionId: { type: String, required: true, unique: true },
     planTier: {
       type: String,
-      enum: ['free', 'premium', 'featured'],
-      default: 'free',
+      enum: ['free', 'pro'],
+      default: 'pro',
     },
-    status: {
-      type: String,
-      enum: ['active', 'canceled', 'past_due', 'trialing'],
-      default: 'trialing',
-    },
+    // Raw Stripe status: active, trialing, past_due, canceled, unpaid, incomplete, ...
+    status: { type: String, required: true },
+    currentPeriodEnd: { type: Date },
+    cancelAtPeriodEnd: { type: Boolean, default: false },
   },
   {
     timestamps: true,

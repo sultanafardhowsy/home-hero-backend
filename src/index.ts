@@ -13,6 +13,7 @@ import providerRoutes from './routes/providerRoutes';
 import adminRoutes from './routes/adminRoutes';
 import aiRoutes from './routes/aiRoutes';
 import paymentRoutes from './routes/paymentRoutes';
+import { stripeWebhook } from './controllers/paymentController';
 import { createServer } from 'http';
 import { setupSocket } from './socket';
 
@@ -21,6 +22,10 @@ const port = process.env.PORT || 5000;
 const httpServer = createServer(app);
 
 app.use(cors({ origin: getAllowedOrigins(), credentials: true }));
+
+// Stripe signs the raw request body, so this route must come before express.json().
+app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), stripeWebhook);
+
 app.use(express.json({ limit: '1mb' }));
 
 app.use('/api/auth', authRoutes);

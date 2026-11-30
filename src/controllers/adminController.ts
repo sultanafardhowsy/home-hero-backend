@@ -2,10 +2,10 @@ import { Request, Response } from 'express';
 import User from '../models/User';
 import Provider from '../models/Provider';
 import Booking from '../models/Booking';
+import Payment from '../models/Payment';
 import { ACTIVE_STATUSES } from './bookingController';
 
-// Statuses where the customer has already paid.
-const PAID_STATUSES = ['Paid', 'On the Way', 'In Progress', 'Completed'];
+const round = (n: number) => Math.round(n * 100) / 100;
 
 // GET /api/admin/stats  (admin)
 export const getAdminStats = async (req: Request, res: Response): Promise<void> => {
@@ -26,9 +26,17 @@ export const getAdminStats = async (req: Request, res: Response): Promise<void> 
       Booking.countDocuments({ status: { $in: ACTIVE_STATUSES } }),
       Booking.countDocuments({ status: 'Completed' }),
       Booking.countDocuments({ status: 'Cancelled' }),
-      Booking.aggregate([
-        { $match: { status: { $in: PAID_STATUSES } } },
-        { $group: { _id: null, total: { $sum: '$price' } } },
+      // Only payments that were not refunded count as revenue.
+      Payment.aggregate([
+        { $match: { status: 'succeeded' } },
+        {
+          $group: {
+            _id: '$type',
+            gross: { $sum: '$amount' },
+            platform: { $sum: '$platformFee' },
+            providers: { $sum: '$providerAmount' },
+          },
+        },
       ]),
       Booking.find()
         .sort({ createdAt: -1 })
@@ -37,6 +45,11 @@ export const getAdminStats = async (req: Request, res: Response): Promise<void> 
         .populate('service', 'name'),
     ]);
 
+    const byType = (t: string) =>
+      revenue.find((r: any) => r._id === t) || { gross: 0, platform: 0, providers: 0 };
+    const bookings = byType('booking');
+    const subscriptions = byType('subscription');
+
     res.json({
       totalUsers,
       totalProviders,
@@ -44,8 +57,13 @@ export const getAdminStats = async (req: Request, res: Response): Promise<void> 
       activeBookings,
       completedBookings,
       cancelledBookings,
-      // Total booking value paid by customers (platform commission comes in phase 2).
-      totalRevenue: revenue[0]?.total || 0,
+      // What the platform earns: booking commission + Pro plan subscriptions.
+      totalRevenue: round(bookings.platform + subscriptions.gross),
+      commissionRevenue: round(bookings.platform),
+      subscriptionRevenue: round(subscriptions.gross),
+      // Everything customers paid for bookings, and the providers' share of it.
+      grossBookingValue: round(bookings.gross),
+      providerEarnings: round(bookings.providers),
       recentBookings,
     });
   } catch (error: any) {

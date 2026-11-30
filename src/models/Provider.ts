@@ -35,6 +35,9 @@ const providerSchema = new mongoose.Schema(
       default: 'free',
     },
     planExpiresAt: { type: Date },
+    // Services hidden when a Pro plan ends; restored if the provider upgrades again.
+    inactiveSkills: { type: [String], default: [] },
+    stripeCustomerId: { type: String },
   },
   {
     timestamps: true,

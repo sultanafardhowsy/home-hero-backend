@@ -1,4 +1,8 @@
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test_jwt_secret';
+process.env.STRIPE_SECRET_KEY = 'sk_test_dummy';
+process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_secret';
+process.env.STRIPE_PRO_PRICE_ID = 'price_pro_test';
+process.env.CLIENT_URL = 'http://localhost:3000';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 

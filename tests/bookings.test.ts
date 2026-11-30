@@ -134,15 +134,14 @@ describe('Booking flow', () => {
     expect(jobs.body[0].customer.password).toBeUndefined();
   });
 
-  it('admin stats count bookings and paid revenue', async () => {
-    const { body: booking } = await book();
-    await Booking.updateOne({ _id: booking._id }, { status: 'Paid' });
+  it('admin stats count bookings (revenue is covered in payments tests)', async () => {
+    await book();
     const admin = await makeAdmin();
 
     const res = await request(app).get('/api/admin/stats').set(auth(admin.token));
     expect(res.statusCode).toBe(200);
     expect(res.body.activeBookings).toBe(1);
-    expect(res.body.totalRevenue).toBe(80);
+    expect(res.body.totalRevenue).toBe(0);
     expect(res.body.totalProviders).toBe(1);
 
     const denied = await request(app).get('/api/admin/stats').set(auth(customer.token));

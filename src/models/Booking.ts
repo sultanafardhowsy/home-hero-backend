@@ -43,6 +43,11 @@ const bookingSchema = new mongoose.Schema(
     cancelledBy: { type: String, enum: ['customer', 'provider', 'admin'] },
     cancelReason: { type: String, maxlength: 500 },
     paidAt: { type: Date },
+    // Set when the customer pays. platformFee + providerEarnings = price.
+    platformFee: { type: Number },
+    providerEarnings: { type: Number },
+    stripeSessionId: { type: String },
+    refundedAt: { type: Date },
     completedAt: { type: Date },
     statusHistory: [
       {

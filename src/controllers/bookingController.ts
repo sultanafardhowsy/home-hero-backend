@@ -5,6 +5,7 @@ import Provider from '../models/Provider';
 import Service from '../models/Service';
 import { getUser, Role } from '../middleware/authMiddleware';
 import { emitToBooking } from '../socket';
+import { refundBooking } from '../services/paymentService';
 
 // Who may move a booking from one status to another.
 // 'Paid' is deliberately missing: only the Stripe payment webhook may set it.
@@ -228,8 +229,19 @@ export const updateBookingStatus = async (req: Request, res: Response): Promise<
       return;
     }
 
+    // Cancelling after payment (admin only) refunds the customer in full.
+    let refundError: string | undefined;
+    if (to === 'Cancelled' && booking.paidAt) {
+      try {
+        await refundBooking(booking._id);
+      } catch (err: any) {
+        console.error('Refund failed:', err?.message || err);
+        refundError = 'Booking cancelled, but the refund failed. Refund it from the Stripe dashboard.';
+      }
+    }
+
     emitToBooking(String(updated._id), 'booking_status', { bookingId: updated._id, status: to });
-    res.json(updated);
+    res.json(refundError ? { ...updated.toObject(), refundError } : updated);
   } catch (error: any) {
     res.status(500).json({ message: error.message });
   }
