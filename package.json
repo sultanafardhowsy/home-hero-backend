@@ -8,7 +8,8 @@
     "dev": "nodemon src/index.ts",
     "test": "jest",
     "seed": "ts-node src/seed.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "make-admin": "ts-node src/scripts/makeAdmin.ts"
   },
   "keywords": [],
   "author": "",

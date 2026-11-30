@@ -25,6 +25,26 @@ const httpServer = createServer(app);
 
 app.use(cors({ origin: getAllowedOrigins(), credentials: true }));
 
+// Health check works even when the database is down.
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', message: 'HomeHero API is running' });
+});
+
+// Make sure MongoDB is connected before handling a request. Locally this connects
+// once at startup; on Vercel it reconnects when a fresh function instance starts.
+// Tests connect to their own in-memory database instead.
+if (process.env.NODE_ENV !== 'test') {
+  app.use(async (_req, res, next) => {
+    try {
+      await connectDB();
+      next();
+    } catch (err: any) {
+      console.error('Database connection failed:', err.message);
+      res.status(503).json({ message: 'Database unavailable, please try again shortly' });
+    }
+  });
+}
+
 // Stripe signs the raw request body, so this route must come before express.json().
 app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), stripeWebhook);
 
@@ -46,10 +66,6 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/payments', paymentRoutes);
 
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', message: 'HomeHero API is running' });
-});
-
 app.use((req, res) => {
   res.status(404).json({ message: `Route not found: ${req.method} ${req.path}` });
 });
@@ -61,13 +77,18 @@ app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
   res.status(status).json({ message: status >= 500 ? 'Server error' : err.message });
 });
 
-if (process.env.NODE_ENV !== 'test') {
+// A long-running server (with socket.io for chat and live notifications) runs
+// everywhere except tests and Vercel, where api/index.ts exports the app as a
+// serverless function instead. Vercel sets process.env.VERCEL automatically.
+if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL) {
   getJwtSecret(); // fail fast if JWT_SECRET is missing
   setupSocket(httpServer);
-  connectDB();
+  connectDB().catch((err) => console.error('MongoDB connection failed:', err.message));
   httpServer.listen(port, () => {
     console.log(`Server is running on port ${port}`);
   });
 }
 
 export { app, httpServer };
+// Vercel's Express support looks for a default export.
+export default app;
