@@ -4,6 +4,8 @@ import {
   searchListings,
   getListing,
   getListingSlots,
+  getListingReviews,
+  getSitemapEntries,
   getMyListings,
   createListing,
   updateListing,
@@ -35,8 +37,10 @@ const provider = [protect, requireRole('provider')];
 // "mine" must stay before "/:id".
 router.get('/mine', ...provider, getMyListings);
 router.get('/', searchListings);
+router.get('/sitemap', getSitemapEntries);
 router.get('/:id', getListing);
 router.get('/:id/slots', getListingSlots);
+router.get('/:id/reviews', getListingReviews);
 
 router.post('/', ...provider, createListing);
 router.patch('/:id', ...provider, updateListing);

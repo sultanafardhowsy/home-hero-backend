@@ -9,6 +9,7 @@ import Provider from '../models/Provider';
 import Booking from '../models/Booking';
 import Service from '../models/Service';
 import Payment from '../models/Payment';
+import Review from '../models/Review';
 import { slotKeyFor, slotStart } from '../services/scheduleService';
 import { DEFAULT_CATEGORIES, DEFAULT_PLANS } from './defaultServices';
 
@@ -134,9 +135,28 @@ export const migrateBookingPayments = async () => {
   console.log(`Migration ${id}: ${open.length} open bookings`);
 };
 
+/** Phase C: reviews link to the reviewed service so service pages can show them. */
+export const migrateReviewListings = async () => {
+  const migrations = mongoose.connection.collection<{ _id: string; at: Date }>('migrations');
+  const id = 'phaseC-review-listings';
+  if (await migrations.findOne({ _id: id })) return;
+  const reviews = await Review.find({ listing: null }).select('booking').lean();
+  let linked = 0;
+  for (const r of reviews) {
+    const booking = await Booking.findById(r.booking).select('listing').lean();
+    if (booking?.listing) {
+      await Review.updateOne({ _id: r._id }, { $set: { listing: booking.listing } });
+      linked++;
+    }
+  }
+  await migrations.insertOne({ _id: id, at: new Date() });
+  console.log(`Migration ${id}: ${linked} of ${reviews.length} reviews linked`);
+};
+
 export const runSetup = async () => {
   await seedCategories();
   await seedPlans();
   await migrateSkillsToListings();
   await migrateBookingPayments();
+  await migrateReviewListings();
 };

@@ -67,8 +67,9 @@ describe('Reviews', () => {
 
     const list = await request(app).get(`/api/providers/${provider.providerId}/reviews`);
     expect(list.body).toHaveLength(1);
-    expect(list.body[0].customer.name).toBeTruthy();
-    expect(list.body[0].customer.email).toBeUndefined();
+    // Public reviews show a short name only, never the customer account.
+    expect(list.body[0].customerName).toMatch(/^customer \d\.$/); // "customer 12" -> "customer 1."
+    expect(list.body[0].customer).toBeUndefined();
   });
 
   it('provider can reply, admin can hide a review and the rating is recalculated', async () => {

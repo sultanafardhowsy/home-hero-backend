@@ -3,12 +3,14 @@ import mongoose from 'mongoose';
 import Provider from '../models/Provider';
 import { parseWorkingHours } from '../services/scheduleService';
 import Listing from '../models/Listing';
+import Booking from '../models/Booking';
 import Category from '../models/Category';
 import { getUser } from '../middleware/authMiddleware';
 import { getEntitlement } from '../services/entitlementService';
 
 // Never expose password hashes or other private user fields.
-export const PUBLIC_PROVIDER_USER_FIELDS = 'name email';
+// Public pages show the name only; customers contact providers through bookings.
+export const PUBLIC_PROVIDER_USER_FIELDS = 'name';
 // Billing, moderation and deprecated fields that only the provider and admins should see.
 export const PRIVATE_PROVIDER_FIELDS =
   '-stripeCustomerId -stripeAccountId -inactiveSkills -skills -pricing -suspended -planExpiresAt';
@@ -58,11 +60,14 @@ export const getProviderById = async (req: Request, res: Response): Promise<void
     res.status(404).json({ message: 'Provider not found' });
     return;
   }
-  const listings = await Listing.find({ provider: provider._id, status: 'active' })
-    .populate('category', 'key name nameBn icon')
-    .sort({ activatedAt: -1 })
-    .lean();
-  res.json({ ...provider, listings });
+  const [listings, completedJobs] = await Promise.all([
+    Listing.find({ provider: provider._id, status: 'active' })
+      .populate('category', 'key name nameBn icon')
+      .sort({ activatedAt: -1 })
+      .lean(),
+    Booking.countDocuments({ provider: provider._id, status: 'Completed' }),
+  ]);
+  res.json({ ...provider, listings, completedJobs });
 };
 
 const withEntitlement = async (provider: any) => ({

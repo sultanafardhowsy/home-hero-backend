@@ -7,6 +7,8 @@ const reviewSchema = new mongoose.Schema(
     customer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     provider: { type: mongoose.Schema.Types.ObjectId, ref: 'Provider', required: true },
     service: { type: mongoose.Schema.Types.ObjectId, ref: 'Service' }, // legacy
+    // The provider's service that was reviewed (bookings made since Phase A).
+    listing: { type: mongoose.Schema.Types.ObjectId, ref: 'Listing' },
     // Title of the booked service at the time (from the booking snapshot).
     serviceTitle: { type: String },
     rating: { type: Number, required: true, min: 1, max: 5 },
@@ -20,6 +22,7 @@ const reviewSchema = new mongoose.Schema(
 );
 
 reviewSchema.index({ provider: 1, createdAt: -1 });
+reviewSchema.index({ listing: 1, createdAt: -1 });
 
 const Review = mongoose.model('Review', reviewSchema);
 export default Review;

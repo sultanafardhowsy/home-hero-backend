@@ -47,6 +47,7 @@ export const createReview = async (req: Request, res: Response): Promise<void> =
       customer: user._id,
       provider: booking.provider,
       service: booking.service ?? null,
+      listing: booking.listing ?? null,
       serviceTitle: booking.snapshot?.title ?? null,
       rating,
       comment: req.body.comment ? String(req.body.comment).slice(0, 1000) : null,
@@ -70,6 +71,25 @@ export const createReview = async (req: Request, res: Response): Promise<void> =
 };
 
 // GET /api/providers/:id/reviews  (public)
+/** "Karim Customer" -> "Karim C." so public reviews don't show full names. */
+export const shortName = (name?: string | null) => {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return 'Customer';
+  return parts.length > 1 ? `${parts[0]} ${parts[parts.length - 1]![0]!.toUpperCase()}.` : parts[0]!;
+};
+
+/** A review as shown on public pages: no customer id or email, short name only. */
+export const publicReview = (r: any) => ({
+  _id: r._id,
+  rating: r.rating,
+  comment: r.comment,
+  reply: r.reply,
+  serviceTitle: r.serviceTitle || r.service?.name || null,
+  listing: r.listing ?? null,
+  customerName: shortName(r.customer?.name),
+  createdAt: r.createdAt,
+});
+
 export const getProviderReviews = async (req: Request, res: Response): Promise<void> => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     res.status(400).json({ message: 'Invalid provider id' });
@@ -79,8 +99,9 @@ export const getProviderReviews = async (req: Request, res: Response): Promise<v
     .sort({ createdAt: -1 })
     .limit(50)
     .populate('customer', 'name')
-    .populate('service', 'name');
-  res.json(reviews);
+    .populate('service', 'name')
+    .lean();
+  res.json(reviews.map(publicReview));
 };
 
 // PATCH /api/reviews/:id/reply  { reply }  (the reviewed provider)

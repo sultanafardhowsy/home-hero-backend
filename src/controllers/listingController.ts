@@ -9,9 +9,11 @@ import { getUser } from '../middleware/authMiddleware';
 import { activateListing, EntitlementError, getEntitlement } from '../services/entitlementService';
 import { deleteImage, ImageUploadError, uploadImage } from '../services/imageService';
 import { escapeRegex } from './providerController';
+import Review from '../models/Review';
+import { publicReview } from './reviewController';
 
 const PUBLIC_PROVIDER_FIELDS = 'businessName rating reviewCount serviceArea plan verified availability user';
-const OPEN_BOOKING_STATUSES = ['Pending', 'Accepted', 'Paid', 'On the Way', 'In Progress'] as const;
+const OPEN_BOOKING_STATUSES = ['Pending', 'Accepted', 'Paid', 'On the Way', 'In Progress', 'Awaiting Confirmation'] as const;
 
 const myProvider = (req: Request) => Provider.findOne({ user: getUser(req)._id });
 
@@ -47,51 +49,113 @@ const readFields = async (body: any, partial: boolean) => {
 
 // ---------------- public ----------------
 
-// GET /api/listings?category=<id|key>&q=&area=&minPrice=&maxPrice=&sort=price|-price|rating|newest&page=&limit=
+// GET /api/listings?category=<id|key>&q=&area=&minPrice=&maxPrice=&verified=1
+//                   &sort=rating|price|-price|newest&page=&limit=
+// q matches (part of) a service title or description, a category name (English or
+// Bangla) or a business name. area matches the service's area, or the provider's
+// area when the service has none.
 export const searchListings = async (req: Request, res: Response): Promise<void> => {
-  const { category, q, area, minPrice, maxPrice, sort } = req.query;
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+  const { category, q, area, minPrice, maxPrice, sort, verified } = req.query;
+  const page = Math.max(1, Math.floor(Number(req.query.page)) || 1);
+  const limit = Math.min(50, Math.max(1, Math.floor(Number(req.query.limit)) || 20));
+  const empty = () => res.json({ listings: [], page, totalPages: 0, total: 0 });
 
-  const filter: Record<string, any> = { status: 'active' };
+  const and: Record<string, any>[] = [{ status: 'active' }];
   if (category) {
     const cat = mongoose.isValidObjectId(category)
       ? await Category.findById(category).select('_id')
       : await Category.findOne({ key: new RegExp(`^${escapeRegex(String(category))}$`, 'i') }).select('_id');
-    if (!cat) {
-      res.json({ listings: [], page, totalPages: 0, total: 0 });
-      return;
-    }
-    filter.category = cat._id;
+    if (!cat) return void empty();
+    and.push({ category: cat._id });
   }
-  if (q) filter.$text = { $search: String(q).slice(0, 100) };
-  if (area) filter.serviceArea = new RegExp(escapeRegex(String(area).slice(0, 60)), 'i');
-  if (minPrice || maxPrice) {
-    filter.price = {};
-    if (minPrice) filter.price.$gte = Number(minPrice);
-    if (maxPrice) filter.price.$lte = Number(maxPrice);
+
+  // Only providers who are visible and taking jobs (optionally verified ones only).
+  const providerFilter: Record<string, any> = { suspended: { $ne: true }, availability: true };
+  if (verified === '1' || verified === 'true') providerFilter.verified = true;
+  const visible = await Provider.find(providerFilter).select('_id businessName serviceArea').lean();
+  and.push({ provider: { $in: visible.map((p) => p._id) } });
+
+  const text = String(q ?? '').trim().slice(0, 100);
+  if (text) {
+    const rx = new RegExp(escapeRegex(text), 'i');
+    const cats = await Category.find({ $or: [{ name: rx }, { nameBn: rx }, { key: rx }] }).distinct('_id');
+    const byName = visible.filter((p) => rx.test(p.businessName || '')).map((p) => p._id);
+    and.push({ $or: [{ title: rx }, { description: rx }, { category: { $in: cats } }, { provider: { $in: byName } }] });
   }
-  // Only listings of providers who are visible and taking jobs.
-  const visibleProviders = await Provider.find({ suspended: { $ne: true }, availability: true }).distinct('_id');
-  filter.provider = { $in: visibleProviders };
+  const place = String(area ?? '').trim().slice(0, 60);
+  if (place) {
+    const rx = new RegExp(escapeRegex(place), 'i');
+    const inArea = visible.filter((p) => rx.test(p.serviceArea || '')).map((p) => p._id);
+    and.push({ $or: [{ serviceArea: rx }, { serviceArea: { $in: [null, ''] }, provider: { $in: inArea } }] });
+  }
+  const min = Number(minPrice);
+  const max = Number(maxPrice);
+  if (minPrice && Number.isFinite(min)) and.push({ price: { $gte: min } });
+  if (maxPrice && Number.isFinite(max)) and.push({ price: { $lte: max } });
+  const filter = { $and: and };
 
-  const sortBy: Record<string, 1 | -1> =
-    sort === 'price' ? { price: 1 } : sort === '-price' ? { price: -1 } : sort === 'newest' ? { createdAt: -1 } : { activatedAt: -1 };
+  // Best rated (the default) sorts by the provider's rating across all pages.
+  const sortStage: Record<string, 1 | -1> =
+    sort === 'price'
+      ? { price: 1, _id: 1 }
+      : sort === '-price'
+        ? { price: -1, _id: 1 }
+        : sort === 'newest'
+          ? { createdAt: -1, _id: 1 }
+          : { _rating: -1, _reviews: -1, activatedAt: -1, _id: 1 };
 
-  const [total, listings] = await Promise.all([
+  const [total, rows] = await Promise.all([
     Listing.countDocuments(filter),
-    Listing.find(filter)
-      .sort(sortBy)
-      .skip((page - 1) * limit)
-      .limit(limit)
-      .populate({ path: 'provider', select: PUBLIC_PROVIDER_FIELDS, populate: { path: 'user', select: 'name' } })
-      .populate('category', 'key name nameBn icon')
-      .lean(),
+    Listing.aggregate([
+      { $match: filter },
+      { $lookup: { from: 'providers', localField: 'provider', foreignField: '_id', as: '_p' } },
+      {
+        $set: {
+          _rating: { $ifNull: [{ $first: '$_p.rating' }, 0] },
+          _reviews: { $ifNull: [{ $first: '$_p.reviewCount' }, 0] },
+        },
+      },
+      { $sort: sortStage },
+      { $skip: (page - 1) * limit },
+      { $limit: limit },
+      { $project: { _p: 0, _rating: 0, _reviews: 0 } },
+    ]),
   ]);
-
-  // "Best rated" is a provider-level sort, applied within the page.
-  if (sort === 'rating') listings.sort((a: any, b: any) => (b.provider?.rating || 0) - (a.provider?.rating || 0));
+  const listings = await Listing.populate(rows, [
+    { path: 'provider', select: PUBLIC_PROVIDER_FIELDS, populate: { path: 'user', select: 'name' } },
+    { path: 'category', select: 'key name nameBn icon' },
+  ]);
   res.json({ listings, page, totalPages: Math.ceil(total / limit), total });
+};
+
+// GET /api/listings/:id/reviews  (public) — reviews of this service plus the average
+export const getListingReviews = async (req: Request, res: Response): Promise<void> => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    res.status(400).json({ message: 'Invalid service id' });
+    return;
+  }
+  const reviews = await Review.find({ listing: String(req.params.id), hidden: { $ne: true } })
+    .sort({ createdAt: -1 })
+    .limit(50)
+    .populate('customer', 'name')
+    .lean();
+  const count = reviews.length;
+  const average = count ? Math.round((reviews.reduce((s, r) => s + r.rating, 0) / count) * 10) / 10 : 0;
+  res.json({ count, average, reviews: reviews.map(publicReview) });
+};
+
+// GET /api/listings/sitemap  (public) — what search engines should index
+export const getSitemapEntries = async (_req: Request, res: Response): Promise<void> => {
+  const visible = await Provider.find({ suspended: { $ne: true } }).select('_id updatedAt').lean();
+  const listings = await Listing.find({ status: 'active', provider: { $in: visible.map((p) => p._id) } })
+    .select('_id provider updatedAt')
+    .limit(5000)
+    .lean();
+  const withListings = new Set(listings.map((l) => String(l.provider)));
+  res.json({
+    listings: listings.map((l) => ({ id: l._id, updatedAt: l.updatedAt })),
+    providers: visible.filter((p) => withListings.has(String(p._id))).map((p) => ({ id: p._id, updatedAt: p.updatedAt })),
+  });
 };
 
 // GET /api/listings/:id  (public; only active listings of visible providers)
