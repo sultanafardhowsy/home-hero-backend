@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import Booking, { BookingStatus } from '../models/Booking';
 import Provider from '../models/Provider';
-import Service from '../models/Service';
+import Listing from '../models/Listing';
 import { getUser, Role } from '../middleware/authMiddleware';
 import { emitToBooking } from '../socket';
 import { refundBooking } from '../services/paymentService';
@@ -58,15 +58,17 @@ const populateFor = (role: Role) =>
   role === 'provider'
     ? [
         { path: 'customer', select: 'name email phone' },
-        { path: 'service', select: 'name category image' },
+        { path: 'category', select: 'key name nameBn icon' },
+        { path: 'listing', select: 'images' },
       ]
     : [
         {
           path: 'provider',
-          select: 'businessName pricing rating reviewCount serviceArea user',
+          select: 'businessName rating reviewCount serviceArea user',
           populate: { path: 'user', select: 'name' },
         },
-        { path: 'service', select: 'name category image' },
+        { path: 'category', select: 'key name nameBn icon' },
+        { path: 'listing', select: 'images' },
       ];
 
 const isSameDayOrLater = (d: Date) => {
@@ -75,89 +77,97 @@ const isSameDayOrLater = (d: Date) => {
   return d.getTime() >= today.getTime();
 };
 
-// POST /api/bookings  (customer)
-export const createBooking = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const user = getUser(req);
-    const { providerId, serviceId, date, time, address, notes } = req.body;
-
-    if (!mongoose.isValidObjectId(providerId) || !mongoose.isValidObjectId(serviceId)) {
-      res.status(400).json({ message: 'Valid providerId and serviceId are required' });
-      return;
-    }
-    if (!time || !address || !String(address).trim()) {
-      res.status(400).json({ message: 'date, time and address are required' });
-      return;
-    }
-    const bookingDate = new Date(date);
-    if (!date || Number.isNaN(bookingDate.getTime()) || !isSameDayOrLater(bookingDate)) {
-      res.status(400).json({ message: 'Please choose today or a future date' });
-      return;
-    }
-
-    const [provider, service] = await Promise.all([
-      Provider.findById(providerId),
-      Service.findById(serviceId),
-    ]);
-    if (!service || service.isActive === false) {
-      res.status(404).json({ message: 'Service not found' });
-      return;
-    }
-    if (!provider) {
-      res.status(404).json({ message: 'Provider not found' });
-      return;
-    }
-    if (String(provider.user) === String(user._id)) {
-      res.status(400).json({ message: 'You cannot book yourself' });
-      return;
-    }
-    if (!provider.availability || provider.suspended) {
-      res.status(409).json({ message: 'This provider is not taking new jobs right now' });
-      return;
-    }
-    const offered = provider.skills.map((s) => s.toLowerCase());
-    if (
-      !offered.includes(service.category.toLowerCase()) &&
-      !offered.includes(service.name.toLowerCase())
-    ) {
-      res.status(400).json({ message: 'This provider does not offer that service' });
-      return;
-    }
-
-    const duplicate = await Booking.findOne({
-      customer: user._id,
-      provider: provider._id,
-      service: service._id,
-      status: { $in: ['Pending', 'Accepted'] },
-    });
-    if (duplicate) {
-      res.status(409).json({ message: 'You already have an open request with this provider for this service' });
-      return;
-    }
-
-    // Price always comes from the provider's profile, never from the request body.
-    const booking = await Booking.create({
-      customer: user._id,
-      provider: provider._id,
-      service: service._id,
-      date: bookingDate,
-      time,
-      address: String(address).trim(),
-      notes,
-      price: provider.pricing ?? 0,
-      statusHistory: [{ status: 'Pending', by: user._id }],
-    });
-
-    await notifyUser(provider.user, {
-      type: 'booking_request',
-      title: `New ${service.name} request`,
-      body: `${user.name} wants you on ${bookingDate.toDateString()} at ${time}.`,
-      link: '/dashboard/provider',
-    });
-    res.status(201).json(booking);
-  } catch (error: any) {
-    res.status(500).json({ message: error.message });
+// Finds the listing for a booking request. New clients send listingId; the
+// pre-Phase-A frontend sends providerId + serviceId (a category id), which maps to
+// that provider's active listing in the category.
+const resolveListing = async (body: any) => {
+  if (body.listingId) {
+    return mongoose.isValidObjectId(body.listingId) ? Listing.findById(body.listingId).populate('category') : null;
   }
+  if (mongoose.isValidObjectId(body.providerId) && mongoose.isValidObjectId(body.serviceId)) {
+    return Listing.findOne({ provider: body.providerId, category: body.serviceId, status: 'active' }).populate('category');
+  }
+  return undefined;
+};
+
+// POST /api/bookings  { listingId, date, time, address, notes }  (customer)
+export const createBooking = async (req: Request, res: Response): Promise<void> => {
+  const user = getUser(req);
+  const { date, time, address, notes } = req.body;
+
+  const listing = await resolveListing(req.body);
+  if (listing === undefined) {
+    res.status(400).json({ message: 'Choose a service to book' });
+    return;
+  }
+  if (!listing || listing.status !== 'active') {
+    res.status(404).json({ message: 'Service not found' });
+    return;
+  }
+  if (!time || !address || !String(address).trim()) {
+    res.status(400).json({ message: 'date, time and address are required' });
+    return;
+  }
+  const bookingDate = new Date(date);
+  if (!date || Number.isNaN(bookingDate.getTime()) || !isSameDayOrLater(bookingDate)) {
+    res.status(400).json({ message: 'Please choose today or a future date' });
+    return;
+  }
+
+  const provider = await Provider.findById(listing.provider);
+  if (!provider) {
+    res.status(404).json({ message: 'Provider not found' });
+    return;
+  }
+  if (String(provider.user) === String(user._id)) {
+    res.status(400).json({ message: 'You cannot book yourself' });
+    return;
+  }
+  if (!provider.availability || provider.suspended) {
+    res.status(409).json({ message: 'This provider is not taking new jobs right now' });
+    return;
+  }
+
+  const duplicate = await Booking.exists({
+    customer: user._id,
+    listing: listing._id,
+    status: { $in: ['Pending', 'Accepted'] },
+  });
+  if (duplicate) {
+    res.status(409).json({ message: 'You already have an open request with this provider for this service' });
+    return;
+  }
+
+  const category = listing.category as unknown as { _id: unknown; key: string; name: string };
+  // Price and details come from the listing, never from the request body, and are
+  // copied into a snapshot so later edits to the listing don't change this booking.
+  const booking = await Booking.create({
+    customer: user._id,
+    provider: provider._id,
+    listing: listing._id,
+    category: category._id as mongoose.Types.ObjectId,
+    snapshot: {
+      title: listing.title,
+      categoryKey: category.key,
+      categoryName: category.name,
+      price: listing.price,
+      priceUnit: listing.priceUnit,
+    },
+    date: bookingDate,
+    time: String(time).slice(0, 10),
+    address: String(address).trim().slice(0, 300),
+    notes: notes ? String(notes).slice(0, 1000) : null,
+    price: listing.price,
+    statusHistory: [{ status: 'Pending', by: user._id }],
+  });
+
+  await notifyUser(provider.user, {
+    type: 'booking_request',
+    title: `New ${category.name} request`,
+    body: `${user.name} wants you on ${bookingDate.toDateString()} at ${time}.`,
+    link: '/dashboard/provider',
+  });
+  res.status(201).json(booking);
 };
 
 // GET /api/bookings  (customer: own bookings, provider: jobs, admin: all)

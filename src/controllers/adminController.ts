@@ -25,7 +25,7 @@ export const getAdminStats = async (req: Request, res: Response): Promise<void> 
     ] = await Promise.all([
       User.countDocuments(),
       Provider.countDocuments(),
-      Provider.countDocuments({ plan: 'pro' }),
+      Provider.countDocuments({ plan: { $nin: [null, 'free'] } }),
       Booking.countDocuments({ status: { $in: ACTIVE_STATUSES } }),
       Booking.countDocuments({ status: 'Completed' }),
       Booking.countDocuments({ status: 'Cancelled' }),
@@ -45,7 +45,7 @@ export const getAdminStats = async (req: Request, res: Response): Promise<void> 
         .sort({ createdAt: -1 })
         .limit(10)
         .populate('customer', 'name email')
-        .populate('service', 'name'),
+        .populate('category', 'key name nameBn icon'),
     ]);
 
     const byType = (t: string) =>
@@ -87,7 +87,7 @@ export const getUsers = async (req: Request, res: Response): Promise<void> => {
   }
   const users = await User.find(filter).select('-password').sort({ createdAt: -1 }).limit(200).lean();
   const providers = await Provider.find({ user: { $in: users.map((u) => u._id) } })
-    .select('user businessName plan verified suspended payoutsEnabled rating reviewCount skills')
+    .select('user businessName plan verified suspended payoutsEnabled rating reviewCount')
     .lean();
   const byUser = new Map(providers.map((p) => [String(p.user), p]));
   res.json(users.map((u) => ({ ...u, provider: byUser.get(String(u._id)) || null })));
@@ -167,7 +167,7 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
       .limit(limit)
       .populate('customer', 'name email')
       .populate('provider', 'businessName')
-      .populate('service', 'name'),
+      .populate('category', 'key name nameBn icon'),
   ]);
   res.json({ bookings, page, totalPages: Math.ceil(total / limit), total });
 };

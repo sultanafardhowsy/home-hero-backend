@@ -8,7 +8,8 @@ import Provider from '../models/Provider';
 import Payment from '../models/Payment';
 import Subscription from '../models/Subscription';
 import { getStripe, fromCents, getCommissionPercent, toCents } from '../config/stripe';
-import { FREE_PLAN_SERVICE_LIMIT } from '../config/env';
+import SubscriptionPlan from '../models/SubscriptionPlan';
+import { applyPlanLimits, FREE_PLAN_KEY, getPlan } from './entitlementService';
 import { emitToBooking } from '../socket';
 import { notifyProvider, notifyUser } from './notificationService';
 
@@ -150,29 +151,54 @@ export const applyConnectAccount = async (account: Stripe.Account) => {
   return provider;
 };
 
-// Switches a provider between free and pro, hiding or restoring extra services.
-export const setProviderPlan = async (providerId: any, plan: 'free' | 'pro', expiresAt?: Date) => {
+/**
+ * Puts a provider on a plan and applies its service limit through the entitlement
+ * service: extra listings are paused (never deleted) on downgrade and the ones
+ * paused for the limit come back on upgrade.
+ */
+export const setProviderPlan = async (providerId: any, planKey: string, expiresAt?: Date) => {
   const provider = await Provider.findById(providerId);
   if (!provider) return null;
 
-  if (plan === 'pro') {
-    provider.skills = [...new Set([...provider.skills, ...(provider.inactiveSkills || [])])];
-    provider.inactiveSkills = [];
-  } else if (provider.skills.length > FREE_PLAN_SERVICE_LIMIT) {
-    const extra = provider.skills.slice(FREE_PLAN_SERVICE_LIMIT);
-    provider.skills = provider.skills.slice(0, FREE_PLAN_SERVICE_LIMIT);
-    provider.inactiveSkills = [...new Set([...(provider.inactiveSkills || []), ...extra])];
-  }
-  const changed = provider.plan !== plan;
-  provider.plan = plan;
+  const previous = provider.plan || FREE_PLAN_KEY;
+  provider.plan = planKey;
   provider.planExpiresAt = expiresAt ?? null;
   await provider.save();
-  if (changed) {
-    await notifyUser(provider.user, plan === 'pro'
-      ? { type: 'plan', title: 'Welcome to Pro!', body: 'You can now offer unlimited services.', link: '/dashboard/provider' }
-      : { type: 'plan', title: 'Your Pro plan has ended', body: 'Extra services are hidden until you upgrade again.', link: '/pricing' });
+  const { paused, restored } = await applyPlanLimits(provider._id);
+
+  if (previous !== planKey) {
+    const plan = await getPlan(planKey);
+    await notifyUser(
+      provider.user,
+      planKey === FREE_PLAN_KEY
+        ? {
+            type: 'plan',
+            title: 'Your paid plan has ended',
+            body: paused ? `${paused} service(s) are paused until you upgrade again.` : 'You are now on the Free plan.',
+            link: '/pricing',
+          }
+        : {
+            type: 'plan',
+            title: `Welcome to ${plan.name}!`,
+            body:
+              plan.serviceLimit == null
+                ? 'You can now offer unlimited services.'
+                : `You can now offer up to ${plan.serviceLimit} services.${restored ? ` ${restored} paused service(s) are live again.` : ''}`,
+            link: '/dashboard/provider',
+          }
+    );
   }
   return provider;
+};
+
+/** Which plan a Stripe subscription is for: matched by its Price id, then by metadata. */
+const planKeyForSubscription = async (sub: Stripe.Subscription): Promise<string> => {
+  const priceId = (sub as any).items?.data?.[0]?.price?.id as string | undefined;
+  if (priceId) {
+    const plan = await SubscriptionPlan.findOne({ stripePriceId: priceId }).select('key').lean();
+    if (plan) return plan.key;
+  }
+  return sub.metadata?.plan || 'pro';
 };
 
 // Called for customer.subscription.created / updated / deleted, and after a
@@ -187,7 +213,8 @@ export const applySubscription = async (sub: Stripe.Subscription) => {
   // In current Stripe API versions the billing period lives on the subscription item.
   const periodEnd = (sub as any).items?.data?.[0]?.current_period_end ?? (sub as any).current_period_end;
   const currentPeriodEnd = periodEnd ? new Date(periodEnd * 1000) : undefined;
-  const isPro = PRO_STATUSES.includes(sub.status);
+  const isLive = PRO_STATUSES.includes(sub.status);
+  const planKey = await planKeyForSubscription(sub);
 
   await Subscription.findOneAndUpdate(
     { stripeSubscriptionId: sub.id },
@@ -195,7 +222,7 @@ export const applySubscription = async (sub: Stripe.Subscription) => {
       provider: provider._id,
       stripeCustomerId: customerId,
       stripeSubscriptionId: sub.id,
-      planTier: isPro ? 'pro' : 'free',
+      planTier: planKey,
       status: sub.status,
       currentPeriodEnd,
       cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
@@ -208,17 +235,17 @@ export const applySubscription = async (sub: Stripe.Subscription) => {
     await provider.save();
   }
 
-  // A provider with another live subscription stays Pro even if this one ended.
-  if (!isPro) {
+  // A provider with another live subscription keeps that plan even if this one ended.
+  if (!isLive) {
     const other = await Subscription.findOne({
       provider: provider._id,
       stripeSubscriptionId: { $ne: sub.id },
       status: { $in: PRO_STATUSES },
     });
-    if (other) return provider;
+    if (other) return setProviderPlan(provider._id, other.planTier || 'pro', other.currentPeriodEnd ?? undefined);
   }
 
-  return setProviderPlan(provider._id, isPro ? 'pro' : 'free', currentPeriodEnd);
+  return setProviderPlan(provider._id, isLive ? planKey : FREE_PLAN_KEY, currentPeriodEnd);
 };
 
 // Called for invoice.paid: records Pro plan revenue for the admin dashboard.

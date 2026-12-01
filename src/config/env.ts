@@ -21,5 +21,3 @@ export const getAllowedOrigins = (): string[] => {
 export const getClientUrl = (): string =>
   (process.env.CLIENT_URL || getAllowedOrigins()[0] || 'http://localhost:3000').replace(/\/$/, '');
 
-// Number of services a provider on the free plan may offer.
-export const FREE_PLAN_SERVICE_LIMIT = 1;

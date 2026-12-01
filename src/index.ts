@@ -9,6 +9,8 @@ dotenv.config();
 import authRoutes from './routes/authRoutes';
 import bookingRoutes from './routes/bookingRoutes';
 import serviceRoutes from './routes/serviceRoutes';
+import { categoryRouter, planRouter } from './routes/categoryRoutes';
+import listingRoutes from './routes/listingRoutes';
 import providerRoutes from './routes/providerRoutes';
 import adminRoutes from './routes/adminRoutes';
 import reviewRoutes from './routes/reviewRoutes';
@@ -57,7 +59,10 @@ app.use((req, _res, next) => {
 });
 
 app.use('/api/auth', authRoutes);
-app.use('/api/services', serviceRoutes);
+app.use('/api/services', serviceRoutes); // legacy, pre-Phase-A frontend
+app.use('/api/categories', categoryRouter);
+app.use('/api/plans', planRouter);
+app.use('/api/listings', listingRoutes);
 app.use('/api/providers', providerRoutes);
 app.use('/api/bookings', bookingRoutes);
 app.use('/api/admin', adminRoutes);

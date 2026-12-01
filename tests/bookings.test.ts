@@ -5,7 +5,7 @@ import { register, createService, setupProvider, tomorrow, auth, makeAdmin } fro
 
 describe('Booking flow', () => {
   let customer: { token: string; id: string };
-  let provider: { token: string; id: string; providerId: string };
+  let provider: { token: string; id: string; providerId: string; listingId: string };
   let serviceId: string;
 
   beforeEach(async () => {
@@ -19,8 +19,7 @@ describe('Booking flow', () => {
       .post('/api/bookings')
       .set(auth(customer.token))
       .send({
-        providerId: provider.providerId,
-        serviceId,
+        listingId: provider.listingId,
         date: tomorrow(),
         time: '10:00',
         address: '12 Main Road',
@@ -42,10 +41,10 @@ describe('Booking flow', () => {
     expect(res.body.status).toBe('Pending');
   });
 
-  it('refuses a provider that does not offer the service', async () => {
-    const other = String((await createService('Painting'))._id);
-    const res = await book({ serviceId: other });
-    expect(res.statusCode).toBe(400);
+  it('refuses a paused service', async () => {
+    await request(app).patch(`/api/listings/${provider.listingId}/status`).set(auth(provider.token)).send({ status: 'paused' });
+    const res = await book();
+    expect(res.statusCode).toBe(404);
   });
 
   it('refuses dates in the past', async () => {
@@ -63,7 +62,7 @@ describe('Booking flow', () => {
     const res = await request(app)
       .post('/api/bookings')
       .set(auth(provider.token))
-      .send({ providerId: provider.providerId, serviceId, date: tomorrow(), time: '10:00', address: 'x' });
+      .send({ listingId: provider.listingId, date: tomorrow(), time: '10:00', address: 'x' });
     expect(res.statusCode).toBe(403);
   });
 

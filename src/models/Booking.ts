@@ -24,10 +24,18 @@ const bookingSchema = new mongoose.Schema(
       ref: 'Provider',
       required: true,
     },
-    service: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'Service',
-      required: true,
+    // The provider's listing that was booked (bookings made before Phase A only have `service`).
+    listing: { type: mongoose.Schema.Types.ObjectId, ref: 'Listing' },
+    category: { type: mongoose.Schema.Types.ObjectId, ref: 'Category' },
+    // LEGACY: catalog service for bookings made before Phase A.
+    service: { type: mongoose.Schema.Types.ObjectId, ref: 'Service' },
+    // Copy of what was booked, so history stays correct if the listing changes or is deleted.
+    snapshot: {
+      title: { type: String },
+      categoryKey: { type: String },
+      categoryName: { type: String },
+      price: { type: Number },
+      priceUnit: { type: String },
     },
     date: { type: Date, required: true },
     time: { type: String, required: true },

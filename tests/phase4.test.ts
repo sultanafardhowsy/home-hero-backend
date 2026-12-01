@@ -26,7 +26,7 @@ const setup = async () => {
   const res = await request(app)
     .post('/api/bookings')
     .set(auth(customer.token))
-    .send({ providerId: provider.providerId, serviceId: service._id, date: tomorrow(), time: '10:00', address: '1 Road' });
+    .send({ listingId: provider.listingId, date: tomorrow(), time: '10:00', address: '1 Road' });
   return { service, provider, customer, bookingId: res.body._id as string };
 };
 

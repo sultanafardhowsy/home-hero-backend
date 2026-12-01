@@ -11,11 +11,8 @@ const subscriptionSchema = new mongoose.Schema(
     },
     stripeCustomerId: { type: String, required: true },
     stripeSubscriptionId: { type: String, required: true, unique: true },
-    planTier: {
-      type: String,
-      enum: ['free', 'pro'],
-      default: 'pro',
-    },
+    // Key of the SubscriptionPlan this subscription is for ('pro', 'business', ...).
+    planTier: { type: String, default: 'pro' },
     // Raw Stripe status: active, trialing, past_due, canceled, unpaid, incomplete, ...
     status: { type: String, required: true },
     currentPeriodEnd: { type: Date },

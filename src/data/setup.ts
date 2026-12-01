@@ -1,0 +1,103 @@
+// Runs once per server start (on the first database connection):
+// seeds default categories and plans, then applies one-time data migrations.
+// Every step is safe to run again.
+import mongoose from 'mongoose';
+import Category from '../models/Category';
+import SubscriptionPlan from '../models/SubscriptionPlan';
+import Listing from '../models/Listing';
+import Provider from '../models/Provider';
+import Booking from '../models/Booking';
+import Service from '../models/Service';
+import { DEFAULT_CATEGORIES, DEFAULT_PLANS } from './defaultServices';
+
+export const seedCategories = async () => {
+  if ((await Category.estimatedDocumentCount()) > 0) return;
+  await Category.insertMany(DEFAULT_CATEGORIES);
+};
+
+export const seedPlans = async () => {
+  for (const { priceEnv, ...plan } of DEFAULT_PLANS) {
+    await SubscriptionPlan.updateOne({ key: plan.key }, { $setOnInsert: plan }, { upsert: true });
+    // Fill in the Stripe Price id from the environment if the plan doesn't have one yet.
+    const priceId = priceEnv ? process.env[priceEnv] : undefined;
+    if (priceId) {
+      await SubscriptionPlan.updateOne({ key: plan.key, stripePriceId: { $in: [null, ''] } }, { $set: { stripePriceId: priceId } });
+    }
+  }
+};
+
+const MIGRATION_ID = 'phaseA-listings';
+
+/**
+ * Before Phase A, providers ticked categories ("skills") and had one hourly rate.
+ * This turns every skill into a real listing, keeps hidden (over-limit) skills as
+ * paused listings, adds any admin-created catalog entries as categories, and gives
+ * old bookings a snapshot. Recorded in the `migrations` collection so it runs once.
+ */
+export const migrateSkillsToListings = async () => {
+  const migrations = mongoose.connection.collection<{ _id: string; at: Date }>('migrations');
+  if (await migrations.findOne({ _id: MIGRATION_ID })) return;
+
+  // 1. Legacy catalog entries become categories (keyed by their old category name).
+  const legacy = await Service.find().lean();
+  for (const s of legacy) {
+    await Category.updateOne(
+      { key: s.category },
+      { $setOnInsert: { key: s.category, name: s.name, description: s.description, icon: s.image, isActive: s.isActive !== false } },
+      { upsert: true }
+    );
+  }
+  const categories = await Category.find().lean();
+  const byKey = new Map(categories.map((c) => [c.key.toLowerCase(), c]));
+
+  // 2. Skills become listings.
+  const providers = await Provider.find({ $or: [{ 'skills.0': { $exists: true } }, { 'inactiveSkills.0': { $exists: true } }] });
+  for (const p of providers) {
+    if (await Listing.exists({ provider: p._id })) continue;
+    const make = (skill: string, active: boolean) => {
+      const cat = byKey.get(skill.toLowerCase());
+      if (!cat) return null;
+      return {
+        provider: p._id,
+        category: cat._id,
+        title: cat.name,
+        description: cat.description,
+        price: p.pricing ?? 50,
+        priceUnit: 'hour',
+        serviceArea: p.serviceArea,
+        status: active ? 'active' : 'paused',
+        ...(active ? { activatedAt: new Date() } : { pausedReason: 'plan_limit' }),
+      };
+    };
+    const docs = [
+      ...p.skills.map((s) => make(s, true)),
+      ...(p.inactiveSkills || []).map((s) => make(s, false)),
+    ].filter(Boolean);
+    if (docs.length) await Listing.insertMany(docs);
+  }
+
+  // 3. Old bookings get a snapshot so history shows the right title and price.
+  const old = await Booking.find({ 'snapshot.title': { $exists: false } }).populate('service');
+  for (const b of old) {
+    const svc = b.service as unknown as { name?: string; category?: string } | null;
+    const cat = svc?.category ? byKey.get(svc.category.toLowerCase()) : undefined;
+    await Booking.updateOne(
+      { _id: b._id },
+      {
+        $set: {
+          snapshot: { title: svc?.name || 'Home service', categoryKey: svc?.category, categoryName: cat?.name, price: b.price, priceUnit: 'hour' },
+          ...(cat ? { category: cat._id } : {}),
+        },
+      }
+    );
+  }
+
+  await migrations.insertOne({ _id: MIGRATION_ID, at: new Date() });
+  console.log(`Migration ${MIGRATION_ID}: ${providers.length} providers, ${old.length} bookings`);
+};
+
+export const runSetup = async () => {
+  await seedCategories();
+  await seedPlans();
+  await migrateSkillsToListings();
+};

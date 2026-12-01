@@ -28,11 +28,8 @@ export const getConnectWebhookSecret = (): string | undefined =>
 // supports for Connect, e.g. US, GB, CA, AU, SG, IN (invite-only), etc.
 export const getConnectCountry = (): string => (process.env.STRIPE_CONNECT_COUNTRY || 'US').toUpperCase();
 
-export const getProPriceId = (): string => {
-  const id = process.env.STRIPE_PRO_PRICE_ID;
-  if (!id) throw new Error('STRIPE_PRO_PRICE_ID is not set. Create a recurring Price in Stripe and add its id.');
-  return id;
-};
+// Plan prices (STRIPE_PRO_PRICE_ID, STRIPE_BUSINESS_PRICE_ID) are copied into the
+// SubscriptionPlan collection on startup; see src/data/setup.ts.
 
 export const CURRENCY = (process.env.CURRENCY || 'usd').toLowerCase();
 

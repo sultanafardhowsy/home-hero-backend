@@ -3,7 +3,8 @@ import mongoose from 'mongoose';
 import type Stripe from 'stripe';
 import Booking from '../models/Booking';
 import Provider from '../models/Provider';
-import Service from '../models/Service';
+import SubscriptionPlan from '../models/SubscriptionPlan';
+import Subscription from '../models/Subscription';
 import Payment from '../models/Payment';
 import { getUser } from '../middleware/authMiddleware';
 import { getClientUrl } from '../config/env';
@@ -12,7 +13,6 @@ import {
   getCommissionPercent,
   getConnectCountry,
   getConnectWebhookSecret,
-  getProPriceId,
   getStripe,
   getWebhookSecret,
   toCents,
@@ -54,8 +54,7 @@ export const checkoutBooking = async (req: Request, res: Response): Promise<void
     return;
   }
 
-  const [service, provider] = await Promise.all([
-    Service.findById(booking.service),
+  const [provider] = await Promise.all([
     Provider.findById(booking.provider),
   ]);
   const clientUrl = getClientUrl();
@@ -79,7 +78,7 @@ export const checkoutBooking = async (req: Request, res: Response): Promise<void
             currency: CURRENCY,
             unit_amount: amountCents,
             product_data: {
-              name: `${service?.name || 'Home service'} by ${provider?.businessName || 'Home Hero provider'}`,
+              name: `${booking.snapshot?.title || 'Home service'} by ${provider?.businessName || 'Home Hero provider'}`,
               description: `${new Date(booking.date).toDateString()} at ${booking.time}`,
             },
           },
@@ -109,9 +108,9 @@ export const checkoutBooking = async (req: Request, res: Response): Promise<void
   }
 };
 
-// POST /api/payments/create-checkout-session  (provider)
-// Starts a Stripe subscription for the Pro plan. The price is set on the server;
-// any priceId / providerId sent by the client is ignored.
+// POST /api/payments/create-checkout-session  { plan: 'pro' | 'business' }  (provider)
+// Starts a Stripe subscription for a paid plan. The price comes from the plan table on
+// the server; any priceId / providerId sent by the client is ignored.
 export const createSubscriptionCheckout = async (req: Request, res: Response): Promise<void> => {
   const user = getUser(req);
   const provider = await Provider.findOne({ user: user._id });
@@ -119,8 +118,21 @@ export const createSubscriptionCheckout = async (req: Request, res: Response): P
     res.status(404).json({ message: 'Provider profile not found' });
     return;
   }
-  if (provider.plan === 'pro') {
-    res.status(409).json({ code: 'ALREADY_PRO', message: 'You are already on the Pro plan. Use Manage billing to change it.' });
+  const planKey = String(req.body.plan || 'pro');
+  const plan = await SubscriptionPlan.findOne({ key: planKey, isActive: true });
+  if (!plan || plan.priceMonthly <= 0) {
+    res.status(400).json({ message: 'Choose a paid plan' });
+    return;
+  }
+  if (!plan.stripePriceId) {
+    res.status(503).json({ code: 'PLAN_NOT_CONFIGURED', message: 'This plan is not available for purchase yet.' });
+    return;
+  }
+  // One subscription per provider: changing plans goes through the billing portal,
+  // so a provider can never end up paying for two subscriptions.
+  const live = await Subscription.exists({ provider: provider._id, status: { $in: ['active', 'trialing', 'past_due', 'incomplete'] } });
+  if (live || provider.plan !== 'free') {
+    res.status(409).json({ code: 'ALREADY_SUBSCRIBED', message: 'You already have a subscription. Use Manage billing to change your plan.' });
     return;
   }
 
@@ -142,9 +154,9 @@ export const createSubscriptionCheckout = async (req: Request, res: Response): P
       mode: 'subscription',
       customer: provider.stripeCustomerId,
       client_reference_id: String(provider._id),
-      line_items: [{ price: getProPriceId(), quantity: 1 }],
-      metadata: { type: 'subscription', providerId: String(provider._id), userId: String(user._id) },
-      subscription_data: { metadata: { providerId: String(provider._id) } },
+      line_items: [{ price: plan.stripePriceId, quantity: 1 }],
+      metadata: { type: 'subscription', plan: plan.key, providerId: String(provider._id), userId: String(user._id) },
+      subscription_data: { metadata: { providerId: String(provider._id), plan: plan.key } },
       success_url: `${clientUrl}/dashboard/provider?success=true&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${clientUrl}/pricing?canceled=true`,
     });
@@ -233,7 +245,7 @@ export const getMyPayments = async (req: Request, res: Response): Promise<void> 
   const payments = await Payment.find(filter)
     .sort({ createdAt: -1 })
     .limit(100)
-    .populate({ path: 'booking', select: 'date time status service', populate: { path: 'service', select: 'name' } });
+    .populate({ path: 'booking', select: 'date time status snapshot' });
 
   const succeeded = payments.filter((p) => p.status === 'succeeded');
   res.json({

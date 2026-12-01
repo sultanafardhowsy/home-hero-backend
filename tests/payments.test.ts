@@ -4,7 +4,8 @@ import { getStripe } from '../src/config/stripe';
 import Booking from '../src/models/Booking';
 import Payment from '../src/models/Payment';
 import Provider from '../src/models/Provider';
-import { register, createService, setupProvider, tomorrow, auth, makeAdmin } from './helpers';
+import Listing from '../src/models/Listing';
+import { register, createService, createListing, setupProvider, tomorrow, auth, makeAdmin } from './helpers';
 
 const stripe = getStripe();
 const WEBHOOK_SECRET = 'whsec_test_secret';
@@ -32,19 +33,19 @@ const paidBookingSession = (bookingId: string, customerId: string, amountCents =
   metadata: { type: 'booking', bookingId, customerId },
 });
 
-const subscription = (providerId: string, status: string, id = 'sub_test_1') => ({
+const subscription = (providerId: string, status: string, id = 'sub_test_1', priceId = 'price_pro_test') => ({
   id,
   object: 'subscription',
   customer: 'cus_test_1',
   status,
   cancel_at_period_end: false,
   metadata: { providerId },
-  items: { data: [{ current_period_end: Math.floor(Date.now() / 1000) + 30 * 86400 }] },
+  items: { data: [{ current_period_end: Math.floor(Date.now() / 1000) + 30 * 86400, price: { id: priceId } }] },
 });
 
 describe('Booking payments', () => {
   let customer: { token: string; id: string };
-  let provider: { token: string; id: string; providerId: string };
+  let provider: { token: string; id: string; providerId: string; listingId: string };
   let bookingId: string;
 
   beforeEach(async () => {
@@ -54,7 +55,7 @@ describe('Booking payments', () => {
     const res = await request(app)
       .post('/api/bookings')
       .set(auth(customer.token))
-      .send({ providerId: provider.providerId, serviceId: service._id, date: tomorrow(), time: '10:00', address: '1 Road' });
+      .send({ listingId: provider.listingId, date: tomorrow(), time: '10:00', address: '1 Road' });
     bookingId = res.body._id;
   });
 
@@ -189,7 +190,7 @@ describe('Booking payments', () => {
   });
 });
 
-describe('Pro plan subscription', () => {
+describe('Plan subscriptions', () => {
   it('provider starts a subscription checkout with the server-side price', async () => {
     const provider = await setupProvider('Plumbing');
     jest.spyOn(stripe.customers, 'create').mockResolvedValue({ id: 'cus_test_1' } as any);
@@ -200,7 +201,7 @@ describe('Pro plan subscription', () => {
     const res = await request(app)
       .post('/api/payments/create-checkout-session')
       .set(auth(provider.token))
-      .send({ priceId: 'price_hacked', providerId: 'someone_else' });
+      .send({ plan: 'pro', priceId: 'price_hacked', providerId: 'someone_else' });
 
     expect(res.statusCode).toBe(200);
     const args = create.mock.calls[0]![0] as any;
@@ -208,7 +209,28 @@ describe('Pro plan subscription', () => {
     expect(args.customer).toBe('cus_test_1');
     expect(args.line_items[0].price).toBe('price_pro_test');
     expect(args.subscription_data.metadata.providerId).toBe(provider.providerId);
+    expect(args.subscription_data.metadata.plan).toBe('pro');
     expect((await Provider.findById(provider.providerId))!.stripeCustomerId).toBe('cus_test_1');
+  });
+
+  it('uses the Business price for the Business plan and rejects free or unknown plans', async () => {
+    const provider = await setupProvider('Plumbing');
+    jest.spyOn(stripe.customers, 'create').mockResolvedValue({ id: 'cus_test_2' } as any);
+    const create = jest.spyOn(stripe.checkout.sessions, 'create').mockResolvedValue({ id: 'cs_b', url: 'https://x' } as any);
+    const checkout = (plan: string) => request(app).post('/api/payments/create-checkout-session').set(auth(provider.token)).send({ plan });
+
+    expect((await checkout('free')).statusCode).toBe(400);
+    expect((await checkout('platinum')).statusCode).toBe(400);
+    expect((await checkout('business')).statusCode).toBe(200);
+    expect((create.mock.calls[0]![0] as any).line_items[0].price).toBe('price_business_test');
+  });
+
+  it('prevents a second subscription', async () => {
+    const provider = await setupProvider('Plumbing');
+    await sendWebhook('customer.subscription.created', subscription(provider.providerId, 'active'));
+    const res = await request(app).post('/api/payments/create-checkout-session').set(auth(provider.token)).send({ plan: 'business' });
+    expect(res.statusCode).toBe(409);
+    expect(res.body.code).toBe('ALREADY_SUBSCRIBED');
   });
 
   it('customers cannot subscribe', async () => {
@@ -217,35 +239,53 @@ describe('Pro plan subscription', () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it('subscription webhooks upgrade, downgrade and restore services', async () => {
+  it('subscription webhooks upgrade, downgrade and restore services (never deleting them)', async () => {
     const provider = await setupProvider('Plumbing');
-    const setSkills = (skills: string[]) =>
-      request(app).patch('/api/providers/me').set(auth(provider.token)).send({ skills });
+    const active = () => Listing.countDocuments({ provider: provider.providerId, status: 'active' });
 
-    expect((await setSkills(['Plumbing', 'Electrical'])).statusCode).toBe(403);
+    // Free plan: a second published service needs an upgrade.
+    const second = await createListing(provider.token, 'Electrical');
+    expect(second.statusCode).toBe(403);
+    expect(second.body.code).toBe('UPGRADE_REQUIRED');
 
     await sendWebhook('customer.subscription.created', subscription(provider.providerId, 'active'));
     let profile = await Provider.findById(provider.providerId);
     expect(profile!.plan).toBe('pro');
     expect(profile!.stripeCustomerId).toBe('cus_test_1');
-    expect((await setSkills(['Plumbing', 'Electrical', 'Painting'])).statusCode).toBe(200);
+    expect((await createListing(provider.token, 'Electrical')).statusCode).toBe(201);
+    expect((await createListing(provider.token, 'Painting')).statusCode).toBe(201);
+    expect(await active()).toBe(3);
 
-    // Payment retries still keep Pro on.
+    // Payment retries still keep the plan on.
     await sendWebhook('customer.subscription.updated', subscription(provider.providerId, 'past_due'));
     expect((await Provider.findById(provider.providerId))!.plan).toBe('pro');
 
-    // Subscription ends: back to free, extra services hidden but remembered.
+    // Subscription ends: back to free, extra services paused but kept.
     await sendWebhook('customer.subscription.deleted', subscription(provider.providerId, 'canceled'));
     profile = await Provider.findById(provider.providerId);
     expect(profile!.plan).toBe('free');
-    expect(profile!.skills).toEqual(['Plumbing']);
-    expect(profile!.inactiveSkills).toEqual(['Electrical', 'Painting']);
+    expect(await active()).toBe(1);
+    expect(await Listing.countDocuments({ provider: provider.providerId, status: 'paused', pausedReason: 'plan_limit' })).toBe(2);
+    expect(await Listing.countDocuments({ provider: provider.providerId })).toBe(3);
 
     // Re-subscribing restores them.
     await sendWebhook('customer.subscription.created', subscription(provider.providerId, 'active', 'sub_test_2'));
-    profile = await Provider.findById(provider.providerId);
-    expect(profile!.plan).toBe('pro');
-    expect(profile!.skills).toEqual(['Plumbing', 'Electrical', 'Painting']);
+    expect((await Provider.findById(provider.providerId))!.plan).toBe('pro');
+    expect(await active()).toBe(3);
+  });
+
+  it('Pro allows 5 active services; Business is unlimited', async () => {
+    const provider = await setupProvider('Plumbing');
+    await sendWebhook('customer.subscription.created', subscription(provider.providerId, 'active'));
+    for (const key of ['Electrical', 'Painting', 'Cleaning', 'Roofing']) {
+      expect((await createListing(provider.token, key)).statusCode).toBe(201);
+    }
+    expect((await createListing(provider.token, 'Carpentry')).statusCode).toBe(403);
+
+    // Changing to Business (e.g. via the billing portal) lifts the limit.
+    await sendWebhook('customer.subscription.updated', subscription(provider.providerId, 'active', 'sub_test_1', 'price_business_test'));
+    expect((await Provider.findById(provider.providerId))!.plan).toBe('business');
+    expect((await createListing(provider.token, 'Carpentry')).statusCode).toBe(201);
   });
 
   it('records paid invoices as subscription revenue', async () => {

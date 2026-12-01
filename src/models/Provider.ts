@@ -13,8 +13,8 @@ const providerSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
-    // The service categories this provider offers (e.g. "Plumbing").
-    // Free plan: up to FREE_PLAN_SERVICE_LIMIT. Pro plan: unlimited.
+    // DEPRECATED (before Phase A): category names the provider offered. Providers now
+    // publish Listings; this is only read once by the data migration.
     skills: {
       type: [String],
       default: [],
@@ -23,19 +23,16 @@ const providerSchema = new mongoose.Schema(
     experience: { type: String },
     certifications: { type: [String] },
     serviceArea: { type: String, trim: true },
-    // Hourly / call-out rate in USD. Booking prices are taken from here, never from the client.
+    // DEPRECATED: each Listing has its own price now. Used as the default for migrated listings.
     pricing: { type: Number, min: 0, default: 50 },
     availability: { type: Boolean, default: true },
     rating: { type: Number, default: 0 },
     reviewCount: { type: Number, default: 0 },
-    // Platform plan. Set to 'pro' by the Stripe subscription webhook (phase 2).
-    plan: {
-      type: String,
-      enum: ['free', 'pro'],
-      default: 'free',
-    },
+    // Key of the SubscriptionPlan the provider is on ('free', 'pro', 'business').
+    // Set by the Stripe subscription webhook; limits come from the plan document.
+    plan: { type: String, default: 'free', trim: true },
     planExpiresAt: { type: Date },
-    // Services hidden when a Pro plan ends; restored if the provider upgrades again.
+    // DEPRECATED: replaced by Listing.status = 'paused' with pausedReason 'plan_limit'.
     inactiveSkills: { type: [String], default: [] },
     stripeCustomerId: { type: String },
     // Stripe Connect Express account used to pay this provider automatically.
@@ -50,7 +47,7 @@ const providerSchema = new mongoose.Schema(
   }
 );
 
-providerSchema.index({ skills: 1, availability: 1 });
+providerSchema.index({ suspended: 1, availability: 1 });
 
 const Provider = mongoose.model('Provider', providerSchema);
 export default Provider;

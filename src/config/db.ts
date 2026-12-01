@@ -1,6 +1,5 @@
 import mongoose from 'mongoose';
-import Service from '../models/Service';
-import { DEFAULT_SERVICES } from '../data/defaultServices';
+import { runSetup } from '../data/setup';
 
 // One shared connection per process. On Vercel each function instance reuses it
 // across requests instead of reconnecting every time.
@@ -23,7 +22,8 @@ const connectDB = async (): Promise<typeof mongoose> => {
       .connect(uri, { serverSelectionTimeoutMS: 10_000 })
       .then(async (conn) => {
         console.log(`MongoDB Connected: ${conn.connection.host}`);
-        await seedCatalogIfEmpty();
+        // Default categories and plans, plus one-time data migrations.
+        await runSetup();
         return conn;
       })
       .catch((err) => {
@@ -32,13 +32,6 @@ const connectDB = async (): Promise<typeof mongoose> => {
       });
   }
   return connecting;
-};
-
-// A brand-new database gets the default home-service catalog so the site isn't empty.
-const seedCatalogIfEmpty = async () => {
-  if ((await Service.estimatedDocumentCount()) > 0) return;
-  await Service.insertMany(DEFAULT_SERVICES);
-  console.log(`Seeded ${DEFAULT_SERVICES.length} default services`);
 };
 
 export default connectDB;

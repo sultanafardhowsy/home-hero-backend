@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { app } from '../src/index';
 import User from '../src/models/User';
-import Service from '../src/models/Service';
+import Category from '../src/models/Category';
 import Provider from '../src/models/Provider';
 
 let counter = 0;
@@ -20,20 +20,32 @@ export const makeAdmin = async () => {
   return customer;
 };
 
-export const createService = (name = 'Plumbing', category = name) =>
-  Service.create({ name, category, description: `${name} jobs` });
+/** Finds or creates a category (e.g. "Plumbing"). */
+export const createCategory = async (key = 'Plumbing', name = key) =>
+  (await Category.findOne({ key })) || Category.create({ key, name, description: `${name} jobs` });
 
-// A provider with one skill and a fixed rate, ready to receive bookings.
-export const setupProvider = async (skill = 'Plumbing', pricing = 80) => {
+// Kept for older tests: a "service" in the catalog is now a category.
+export const createService = createCategory;
+
+export const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+/** Publishes a listing for a provider; returns the API response. */
+export const createListing = async (token: string, categoryKey = 'Plumbing', overrides: Record<string, unknown> = {}) => {
+  const category = await createCategory(categoryKey);
+  return request(app)
+    .post('/api/listings')
+    .set(auth(token))
+    .send({ category: String(category._id), title: `${categoryKey} service`, price: 80, ...overrides });
+};
+
+// A provider with one active listing at a fixed price, ready to receive bookings.
+export const setupProvider = async (categoryKey = 'Plumbing', price = 80) => {
   const provider = await register('provider');
-  await request(app)
-    .patch('/api/providers/me')
-    .set('Authorization', `Bearer ${provider.token}`)
-    .send({ skills: [skill], pricing, businessName: 'Fix-It Co' });
+  await request(app).patch('/api/providers/me').set(auth(provider.token)).send({ businessName: 'Fix-It Co' });
+  const listing = await createListing(provider.token, categoryKey, { price });
+  if (listing.statusCode !== 201) throw new Error(`setupProvider: ${listing.statusCode} ${JSON.stringify(listing.body)}`);
   const profile = await Provider.findOne({ user: provider.id });
-  return { ...provider, providerId: String(profile!._id) };
+  return { ...provider, providerId: String(profile!._id), listingId: String(listing.body._id) };
 };
 
 export const tomorrow = () => new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-
-export const auth = (token: string) => ({ Authorization: `Bearer ${token}` });

@@ -55,7 +55,6 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
       await Provider.create({
         user: user._id,
         businessName: `${user.name}'s Services`,
-        skills: [],
       });
     }
 

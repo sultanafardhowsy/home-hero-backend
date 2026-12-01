@@ -46,7 +46,8 @@ export const createReview = async (req: Request, res: Response): Promise<void> =
       booking: booking._id,
       customer: user._id,
       provider: booking.provider,
-      service: booking.service,
+      service: booking.service ?? null,
+      serviceTitle: booking.snapshot?.title ?? null,
       rating,
       comment: req.body.comment ? String(req.body.comment).slice(0, 1000) : null,
     });
