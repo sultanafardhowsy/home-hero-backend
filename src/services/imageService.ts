@@ -25,7 +25,9 @@ export const sniffImageType = (buf: Buffer): 'jpg' | 'png' | 'webp' | null => {
 
 const CONTENT_TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' } as const;
 
-export const imagesConfigured = () => Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+// Either a read-write token, or a connected Blob store (BLOB_STORE_ID), which signs in
+// with Vercel's built-in OIDC token when running on Vercel.
+export const imagesConfigured = () => Boolean(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
 
 export const uploadImage = async (file: { buffer: Buffer; size: number } | undefined, folder: string): Promise<string> => {
   if (!imagesConfigured()) {
