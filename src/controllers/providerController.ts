@@ -4,6 +4,8 @@ import Provider from '../models/Provider';
 import { parseWorkingHours } from '../services/scheduleService';
 import Listing from '../models/Listing';
 import Booking from '../models/Booking';
+import { VISIBLE_PROVIDER } from '../services/visibility';
+import { approvalView } from './approvalController';
 import Category from '../models/Category';
 import { getUser } from '../middleware/authMiddleware';
 import { getEntitlement } from '../services/entitlementService';
@@ -13,7 +15,7 @@ import { getEntitlement } from '../services/entitlementService';
 export const PUBLIC_PROVIDER_USER_FIELDS = 'name';
 // Billing, moderation and deprecated fields that only the provider and admins should see.
 export const PRIVATE_PROVIDER_FIELDS =
-  '-stripeCustomerId -stripeAccountId -inactiveSkills -skills -pricing -suspended -planExpiresAt';
+  '-stripeCustomerId -stripeAccountId -inactiveSkills -skills -pricing -suspended -planExpiresAt -documents -approvalNote -approvalStatus -submittedAt -reviewedAt';
 
 export const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -34,7 +36,7 @@ export const getProviders = async (req: Request, res: Response): Promise<void> =
   }
   const providerIds = await Listing.distinct('provider', listingFilter);
 
-  const filter: Record<string, unknown> = { _id: { $in: providerIds }, availability: true, suspended: { $ne: true } };
+  const filter: Record<string, unknown> = { _id: { $in: providerIds }, availability: true, ...VISIBLE_PROVIDER };
   if (area) filter.serviceArea = new RegExp(escapeRegex(String(area)), 'i');
   if (q) filter.businessName = new RegExp(escapeRegex(String(q)), 'i');
 
@@ -52,7 +54,7 @@ export const getProviderById = async (req: Request, res: Response): Promise<void
     res.status(400).json({ message: 'Invalid provider id' });
     return;
   }
-  const provider = await Provider.findOne({ _id: req.params.id, suspended: { $ne: true } })
+  const provider = await Provider.findOne({ _id: req.params.id, ...VISIBLE_PROVIDER })
     .select(PRIVATE_PROVIDER_FIELDS)
     .populate('user', PUBLIC_PROVIDER_USER_FIELDS)
     .lean();
@@ -70,10 +72,10 @@ export const getProviderById = async (req: Request, res: Response): Promise<void
   res.json({ ...provider, listings, completedJobs });
 };
 
-const withEntitlement = async (provider: any) => ({
-  ...provider.toObject(),
-  entitlement: await getEntitlement(provider),
-});
+const withEntitlement = async (provider: any) => {
+  const { documents: _docs, ...rest } = provider.toObject();
+  return { ...rest, ...approvalView(provider), entitlement: await getEntitlement(provider) };
+};
 
 // GET /api/providers/me  (provider)
 export const getMyProfile = async (req: Request, res: Response): Promise<void> => {

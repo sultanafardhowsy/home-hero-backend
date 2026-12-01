@@ -7,6 +7,8 @@ import { getUser, Role } from '../middleware/authMiddleware';
 import { emitToBooking } from '../socket';
 import { refundBooking } from '../services/paymentService';
 import { notifyProvider, notifyUser } from '../services/notificationService';
+import { isVisibleProvider } from '../services/visibility';
+import { audit } from '../services/auditService';
 import {
   autoConfirmDueJobs,
   autoConfirmHours,
@@ -83,12 +85,12 @@ const TRANSITIONS: Record<Exclude<Role, 'admin'>, Partial<Record<BookingStatus, 
 export const canTransition = (role: Role, from: BookingStatus, to: BookingStatus): boolean => {
   if (role === 'admin') {
     if (to === 'Completed') return from === 'Awaiting Confirmation';
-    return to === 'Cancelled' && !['Completed', 'Cancelled'].includes(from);
+    return to === 'Cancelled' && !['Completed', 'Cancelled', 'Disputed'].includes(from);
   }
   return TRANSITIONS[role]?.[from]?.includes(to) ?? false;
 };
 
-const ACTIVE_STATUSES: BookingStatus[] = ['Pending', 'Accepted', 'Paid', 'On the Way', 'In Progress', 'Awaiting Confirmation'];
+const ACTIVE_STATUSES: BookingStatus[] = ['Pending', 'Accepted', 'Paid', 'On the Way', 'In Progress', 'Awaiting Confirmation', 'Disputed'];
 
 const populateFor = (role: Role) =>
   role === 'provider'
@@ -154,7 +156,11 @@ export const createBooking = async (req: Request, res: Response): Promise<void> 
     res.status(400).json({ message: 'You cannot book yourself' });
     return;
   }
-  if (!provider.availability || provider.suspended) {
+  if (!isVisibleProvider(provider)) {
+    res.status(404).json({ message: 'Service not found' });
+    return;
+  }
+  if (!provider.availability) {
     res.status(409).json({ message: 'This provider is not taking new jobs right now' });
     return;
   }
@@ -347,6 +353,12 @@ export const updateBookingStatus = async (req: Request, res: Response): Promise<
 
     emitToBooking(String(updated._id), 'booking_status', { bookingId: updated._id, status: to });
     await notifyStatusChange(updated, to, actingAs, user.name, quote?.refundPercent ?? 0);
+    if (actingAs === 'admin') {
+      await audit(req, `booking.${to === 'Cancelled' ? 'cancel' : 'complete'}`, { type: 'booking', id: updated._id }, `${from} → ${to}`, {
+        refundPercent: quote?.refundPercent ?? 0,
+        reason: req.body.reason ?? null,
+      });
+    }
     const fresh = quote && quote.refundPercent > 0 ? ((await Booking.findById(updated._id)) ?? updated) : updated;
     res.json(refundError ? { ...fresh.toObject(), refundError } : fresh);
   } catch (error: any) {

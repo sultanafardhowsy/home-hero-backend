@@ -1,4 +1,5 @@
 import Stripe from 'stripe';
+import { getSetting } from '../services/settingsService';
 
 let client: Stripe | null = null;
 
@@ -34,10 +35,8 @@ export const getConnectCountry = (): string => (process.env.STRIPE_CONNECT_COUNT
 export const CURRENCY = (process.env.CURRENCY || 'usd').toLowerCase();
 
 // Platform commission taken from each booking, in percent (default 10%).
-export const getCommissionPercent = (): number => {
-  const n = Number(process.env.PLATFORM_COMMISSION_PERCENT ?? 10);
-  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : 10;
-};
+/** Platform commission on bookings, in percent (admin setting, see settingsService). */
+export const getCommissionPercent = (): number => getSetting('commissionPercent');
 
 export const toCents = (amount: number) => Math.round(amount * 100);
 export const fromCents = (cents: number) => Math.round(cents) / 100;

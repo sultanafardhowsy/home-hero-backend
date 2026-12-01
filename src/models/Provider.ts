@@ -44,6 +44,27 @@ const providerSchema = new mongoose.Schema(
     // Stripe Connect Express account used to pay this provider automatically.
     stripeAccountId: { type: String },
     payoutsEnabled: { type: Boolean, default: false },
+    // Approved once by an admin before customers can see or book the provider.
+    // draft: documents not sent yet; pending: waiting for an admin; rejected: the
+    // provider can fix and resend. Providers who joined before approvals existed
+    // were approved by a migration.
+    approvalStatus: { type: String, enum: ['draft', 'pending', 'approved', 'rejected'], default: 'draft' },
+    approvalNote: { type: String, maxlength: 1000 }, // admin's reason when rejecting
+    submittedAt: { type: Date },
+    reviewedAt: { type: Date },
+    // Private identity/business documents (stored privately; see imageService).
+    documents: {
+      type: [
+        {
+          kind: { type: String, enum: ['national_id', 'trade_license', 'certificate', 'other'], required: true },
+          path: { type: String, required: true },
+          contentType: String,
+          size: Number,
+          uploadedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
     // Set by admins.
     verified: { type: Boolean, default: false },
     suspended: { type: Boolean, default: false },
@@ -54,6 +75,7 @@ const providerSchema = new mongoose.Schema(
 );
 
 providerSchema.index({ suspended: 1, availability: 1 });
+providerSchema.index({ approvalStatus: 1, submittedAt: 1 });
 
 const Provider = mongoose.model('Provider', providerSchema);
 export default Provider;

@@ -63,6 +63,7 @@ export const checkoutBooking = async (req: Request, res: Response): Promise<void
   // automatically and the platform keeps the commission as an application fee.
   // Otherwise the platform collects everything and the admin pays the provider manually.
   const amountCents = toCents(booking.price);
+  const commission = getCommissionPercent();
   const useConnect = Boolean(provider?.payoutsEnabled && provider.stripeAccountId);
   const payoutMethod = useConnect ? 'connect' : 'manual';
 
@@ -84,12 +85,13 @@ export const checkoutBooking = async (req: Request, res: Response): Promise<void
           },
         },
       ],
-      metadata: { type: 'booking', bookingId: String(booking._id), customerId: String(user._id), payoutMethod },
+      // The commission is fixed now, so the split matches the Connect fee even if an admin changes it meanwhile.
+      metadata: { type: 'booking', bookingId: String(booking._id), customerId: String(user._id), payoutMethod, commissionPercent: String(commission) },
       payment_intent_data: {
         metadata: { type: 'booking', bookingId: String(booking._id) },
         ...(useConnect
           ? {
-              application_fee_amount: Math.round((amountCents * getCommissionPercent()) / 100),
+              application_fee_amount: Math.round((amountCents * commission) / 100),
               transfer_data: { destination: provider!.stripeAccountId! },
             }
           : {}),

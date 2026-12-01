@@ -7,6 +7,7 @@ export const BOOKING_STATUSES = [
   'On the Way',
   'In Progress',
   'Awaiting Confirmation', // provider marked the job done; the customer confirms it
+  'Disputed', // the customer reported a problem; an admin decides (see Dispute)
   'Completed', // confirmed by the customer (or automatically after a few days)
   'Cancelled', // cancelled by customer, or declined/cancelled by provider
 ] as const;

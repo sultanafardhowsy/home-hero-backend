@@ -3,6 +3,8 @@ import mongoose from 'mongoose';
 import Category from '../models/Category';
 import Listing from '../models/Listing';
 import SubscriptionPlan from '../models/SubscriptionPlan';
+import { VISIBLE_PROVIDER } from '../services/visibility';
+import { audit } from '../services/auditService';
 
 // GET /api/categories  (public) — active categories with how many active listings each has
 export const getCategories = async (_req: Request, res: Response): Promise<void> => {
@@ -27,6 +29,7 @@ export const createCategory = async (req: Request, res: Response): Promise<void>
     return;
   }
   const category = await Category.create({ key: finalKey, name, nameBn, description, descriptionBn, icon, sortOrder });
+  await audit(req, 'category.create', { type: 'category', id: category._id }, `Created category ${category.name}`);
   res.status(201).json(category);
 };
 
@@ -45,6 +48,7 @@ export const updateCategory = async (req: Request, res: Response): Promise<void>
     res.status(404).json({ message: 'Category not found' });
     return;
   }
+  await audit(req, 'category.update', { type: 'category', id: category._id }, `Updated category ${category.name}`, update);
   res.json(category);
 };
 
@@ -73,7 +77,7 @@ export const legacyGetServiceProviders = async (req: Request, res: Response): Pr
     return;
   }
   const listings = await Listing.find({ category: String(req.params.id), status: 'active' })
-    .populate({ path: 'provider', match: { suspended: { $ne: true }, availability: true }, select: 'businessName rating reviewCount serviceArea plan verified user', populate: { path: 'user', select: 'name' } })
+    .populate({ path: 'provider', match: { ...VISIBLE_PROVIDER, availability: true }, select: 'businessName rating reviewCount serviceArea plan verified user', populate: { path: 'user', select: 'name' } })
     .lean();
   res.json(
     listings

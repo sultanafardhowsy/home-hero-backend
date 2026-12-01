@@ -5,6 +5,7 @@ import Booking from '../models/Booking';
 import Provider from '../models/Provider';
 import { getUser } from '../middleware/authMiddleware';
 import { notifyProvider } from '../services/notificationService';
+import { audit } from '../services/auditService';
 
 // Recalculates a provider's average rating from their visible reviews.
 export const refreshProviderRating = async (providerId: any) => {
@@ -140,5 +141,6 @@ export const setReviewVisibility = async (req: Request, res: Response): Promise<
     return;
   }
   await refreshProviderRating(review.provider);
+  await audit(req, review.hidden ? 'review.hide' : 'review.show', { type: 'review', id: review._id }, `${review.hidden ? 'Hid' : 'Showed'} a ${review.rating}★ review`);
   res.json(review);
 };

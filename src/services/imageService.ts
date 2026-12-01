@@ -89,3 +89,51 @@ export const serveImage = async (pathname: string, res: Response): Promise<void>
   res.setHeader('Cache-Control', 'public, max-age=86400');
   Readable.fromWeb(result.stream as any).pipe(res);
 };
+
+// ---------------- provider documents (ID cards, licences) ----------------
+// Documents are only ever stored privately and are read back through an
+// authenticated route (owner or admin), never by a public URL.
+
+export const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024; // 5 MB
+const DOC_TYPES = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', pdf: 'application/pdf' } as const;
+const DOC_PATH = /^documents\/[0-9a-f]{24}\/[0-9a-f-]{36}\.(jpg|png|webp|pdf)$/;
+
+const sniffDocumentType = (buf: Buffer): keyof typeof DOC_TYPES | null =>
+  sniffImageType(buf) ?? (buf.length >= 5 && buf.toString('ascii', 0, 5) === '%PDF-' ? 'pdf' : null);
+
+/** Stores a document privately; returns its storage path and type. */
+export const uploadDocument = async (file: { buffer: Buffer; size: number } | undefined, providerId: string) => {
+  if (!imagesConfigured() || !isPrivateStore()) {
+    throw new ImageUploadError(503, 'DOCUMENTS_NOT_CONFIGURED', 'Document uploads are not set up yet.');
+  }
+  if (!file) throw new ImageUploadError(400, 'NO_FILE', 'Choose a file to upload.');
+  if (file.size > MAX_DOCUMENT_BYTES) throw new ImageUploadError(413, 'TOO_LARGE', 'Documents must be 5 MB or smaller.');
+  const type = sniffDocumentType(file.buffer);
+  if (!type) throw new ImageUploadError(415, 'BAD_TYPE', 'Only JPG, PNG, WebP or PDF files are allowed.');
+  const path = `documents/${providerId}/${crypto.randomUUID()}.${type}`;
+  await put(path, file.buffer, { access: 'private', contentType: DOC_TYPES[type] });
+  return { path, contentType: DOC_TYPES[type], size: file.size };
+};
+
+export const deleteDocument = async (path: string) => {
+  if (!imagesConfigured() || !DOC_PATH.test(path)) return;
+  await del(path);
+};
+
+/** Streams a stored document to an authorised viewer. */
+export const serveDocument = async (path: string, res: Response): Promise<void> => {
+  if (!imagesConfigured() || !DOC_PATH.test(path)) {
+    res.status(404).json({ message: 'Document not found' });
+    return;
+  }
+  const result = await get(path, { access: 'private' }).catch(() => null);
+  if (!result || result.statusCode !== 200 || !result.stream) {
+    res.status(404).json({ message: 'Document not found' });
+    return;
+  }
+  res.setHeader('Content-Type', result.blob.contentType);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('Cache-Control', 'private, no-store');
+  Readable.fromWeb(result.stream as any).pipe(res);
+};

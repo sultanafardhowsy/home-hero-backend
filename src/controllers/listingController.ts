@@ -10,10 +10,12 @@ import { activateListing, EntitlementError, getEntitlement } from '../services/e
 import { deleteImage, ImageUploadError, uploadImage } from '../services/imageService';
 import { escapeRegex } from './providerController';
 import Review from '../models/Review';
+import { VISIBLE_PROVIDER, isVisibleProvider } from '../services/visibility';
 import { publicReview } from './reviewController';
+import { audit } from '../services/auditService';
 
 const PUBLIC_PROVIDER_FIELDS = 'businessName rating reviewCount serviceArea plan verified availability user';
-const OPEN_BOOKING_STATUSES = ['Pending', 'Accepted', 'Paid', 'On the Way', 'In Progress', 'Awaiting Confirmation'] as const;
+const OPEN_BOOKING_STATUSES = ['Pending', 'Accepted', 'Paid', 'On the Way', 'In Progress', 'Awaiting Confirmation', 'Disputed'] as const;
 
 const myProvider = (req: Request) => Provider.findOne({ user: getUser(req)._id });
 
@@ -70,7 +72,7 @@ export const searchListings = async (req: Request, res: Response): Promise<void>
   }
 
   // Only providers who are visible and taking jobs (optionally verified ones only).
-  const providerFilter: Record<string, any> = { suspended: { $ne: true }, availability: true };
+  const providerFilter: Record<string, any> = { ...VISIBLE_PROVIDER, availability: true };
   if (verified === '1' || verified === 'true') providerFilter.verified = true;
   const visible = await Provider.find(providerFilter).select('_id businessName serviceArea').lean();
   and.push({ provider: { $in: visible.map((p) => p._id) } });
@@ -146,7 +148,7 @@ export const getListingReviews = async (req: Request, res: Response): Promise<vo
 
 // GET /api/listings/sitemap  (public) — what search engines should index
 export const getSitemapEntries = async (_req: Request, res: Response): Promise<void> => {
-  const visible = await Provider.find({ suspended: { $ne: true } }).select('_id updatedAt').lean();
+  const visible = await Provider.find(VISIBLE_PROVIDER).select('_id updatedAt').lean();
   const listings = await Listing.find({ status: 'active', provider: { $in: visible.map((p) => p._id) } })
     .select('_id provider updatedAt')
     .limit(5000)
@@ -165,15 +167,16 @@ export const getListing = async (req: Request, res: Response): Promise<void> => 
     return;
   }
   const listing = await Listing.findOne({ _id: req.params.id, status: 'active' })
-    .populate({ path: 'provider', select: PUBLIC_PROVIDER_FIELDS + ' bio experience suspended', populate: { path: 'user', select: 'name' } })
+    .populate({ path: 'provider', select: PUBLIC_PROVIDER_FIELDS + ' bio experience suspended approvalStatus', populate: { path: 'user', select: 'name' } })
     .populate('category', 'key name nameBn icon')
     .lean();
   const provider = listing?.provider as any;
-  if (!listing || !provider || provider.suspended) {
+  if (!listing || !isVisibleProvider(provider)) {
     res.status(404).json({ message: 'Service not found' });
     return;
   }
   delete provider.suspended;
+  delete provider.approvalStatus;
   res.json(listing);
 };
 
@@ -185,8 +188,8 @@ export const getListingSlots = async (req: Request, res: Response): Promise<void
     return;
   }
   const listing = await Listing.findOne({ _id: req.params.id, status: 'active' }).select('provider').lean();
-  const provider = listing && (await Provider.findById(listing.provider).select('workingHours availability suspended').lean());
-  if (!listing || !provider || provider.suspended) {
+  const provider = listing && (await Provider.findById(listing.provider).select('workingHours availability suspended approvalStatus').lean());
+  if (!listing || !provider || !isVisibleProvider(provider)) {
     res.status(404).json({ message: 'Service not found' });
     return;
   }
@@ -397,5 +400,6 @@ export const moderateListing = async (req: Request, res: Response): Promise<void
     listing.pausedReason = 'provider';
   }
   await listing.save();
+  await audit(req, listing.status === 'blocked' ? 'listing.block' : 'listing.unblock', { type: 'listing', id: listing._id }, `${listing.status === 'blocked' ? 'Blocked' : 'Unblocked'} "${listing.title}"`);
   res.json(listing);
 };

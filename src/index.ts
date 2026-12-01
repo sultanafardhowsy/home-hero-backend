@@ -19,6 +19,7 @@ import aiRoutes from './routes/aiRoutes';
 import paymentRoutes from './routes/paymentRoutes';
 import { stripeWebhook } from './controllers/paymentController';
 import { serveImage } from './services/imageService';
+import { refreshSettings } from './services/settingsService';
 import { createServer } from 'http';
 import { setupSocket } from './socket';
 
@@ -47,6 +48,16 @@ if (process.env.NODE_ENV !== 'test') {
     }
   });
 }
+
+// Admin-editable settings (commission, refund rules) are re-read at most once a minute.
+app.use(async (_req, _res, next) => {
+  try {
+    await refreshSettings();
+  } catch (err: any) {
+    console.error('Settings refresh failed:', err?.message || err);
+  }
+  next();
+});
 
 // Stripe signs the raw request body, so this route must come before express.json().
 app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), stripeWebhook);

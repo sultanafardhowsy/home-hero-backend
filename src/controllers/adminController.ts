@@ -7,6 +7,7 @@ import { ACTIVE_STATUSES } from './bookingController';
 import mongoose from 'mongoose';
 import { getUser } from '../middleware/authMiddleware';
 import { notifyProvider, notifyUser } from '../services/notificationService';
+import { audit } from '../services/auditService';
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
@@ -29,13 +30,14 @@ export const getAdminStats = async (req: Request, res: Response): Promise<void> 
       Booking.countDocuments({ status: { $in: ACTIVE_STATUSES } }),
       Booking.countDocuments({ status: 'Completed' }),
       Booking.countDocuments({ status: 'Cancelled' }),
-      // Only payments that were not refunded count as revenue.
+      // Money actually kept: refunded payments don't count, and for partly refunded
+      // ones only the part that wasn't given back (fees are already reduced on refund).
       Payment.aggregate([
-        { $match: { status: 'succeeded' } },
+        { $match: { status: { $in: ['succeeded', 'partially_refunded'] } } },
         {
           $group: {
             _id: '$type',
-            gross: { $sum: '$amount' },
+            gross: { $sum: { $subtract: ['$amount', { $ifNull: ['$refundedAmount', 0] }] } },
             platform: { $sum: '$platformFee' },
             providers: { $sum: '$providerAmount' },
           },
@@ -123,6 +125,7 @@ export const updateUser = async (req: Request, res: Response): Promise<void> => 
     title: target.suspended ? 'Account suspended' : 'Account restored',
     body: target.suspended ? 'Please contact support for details.' : 'You can use Home Hero again.',
   });
+  await audit(req, target.suspended ? 'user.suspend' : 'user.restore', { type: 'user', id: target._id }, `${target.suspended ? 'Suspended' : 'Restored'} ${target.name} (${target.role})`);
   const { password: _pw, ...safe } = target.toObject();
   res.json(safe);
 };
@@ -142,6 +145,7 @@ export const updateProvider = async (req: Request, res: Response): Promise<void>
     res.status(404).json({ message: 'Provider not found' });
     return;
   }
+  await audit(req, provider.verified ? 'provider.verify' : 'provider.unverify', { type: 'provider', id: provider._id }, `${provider.verified ? 'Verified' : 'Removed verified badge from'} ${provider.businessName}`);
   if (provider.verified) {
     await notifyUser(provider.user, {
       type: 'account',
@@ -209,6 +213,9 @@ export const markPaidOut = async (req: Request, res: Response): Promise<void> =>
     title: 'Payout sent',
     body: `$${payment.providerAmount} has been paid out to you.`,
     link: '/dashboard/provider',
+  });
+  await audit(req, 'payout.mark_paid', { type: 'payment', id: payment._id }, `Marked $${payment.providerAmount} as paid out`, {
+    reference: payment.payoutReference ?? null,
   });
   res.json(payment);
 };

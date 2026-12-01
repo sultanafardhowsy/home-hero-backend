@@ -2,6 +2,7 @@
 // All times are in the marketplace's local time (Bangladesh, UTC+6, no daylight
 // saving), set by APP_UTC_OFFSET_MINUTES.
 import Booking from '../models/Booking';
+import { getSetting } from './settingsService';
 
 export const SLOT_MINUTES = 60;
 /** A slot must start at least this long from now to be bookable. */
@@ -12,12 +13,13 @@ const num = (v: string | undefined, fallback: number) => {
   return v !== undefined && v !== '' && Number.isFinite(n) ? n : fallback;
 };
 export const utcOffsetMinutes = () => num(process.env.APP_UTC_OFFSET_MINUTES, 360);
+// Admin-editable policy (settingsService; env variables are the fallback).
 /** Cancelling at least this many hours before the start gets a full refund. */
-export const freeCancelHours = () => num(process.env.FREE_CANCEL_HOURS, 24);
+export const freeCancelHours = () => getSetting('freeCancelHours');
 /** Share refunded when the customer cancels later than that. */
-export const lateCancelRefundPercent = () => num(process.env.LATE_CANCEL_REFUND_PERCENT, 50);
+export const lateCancelRefundPercent = () => getSetting('lateCancelRefundPercent');
 /** A job the provider marked done is confirmed automatically after this long. */
-export const autoConfirmHours = () => num(process.env.AUTO_CONFIRM_HOURS, 72);
+export const autoConfirmHours = () => getSetting('autoConfirmHours');
 
 export interface WorkingDay {
   day: number; // 0 = Sunday ... 6 = Saturday

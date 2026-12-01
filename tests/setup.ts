@@ -7,6 +7,7 @@ process.env.CLIENT_URL = 'http://localhost:3000';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import { seedPlans } from '../src/data/setup';
+import { resetSettingsCache } from '../src/services/settingsService';
 
 let mongoServer: MongoMemoryServer;
 
@@ -33,6 +34,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  resetSettingsCache();
   // Clear all collections after each test to ensure test isolation
   const collections = mongoose.connection.collections;
   for (const key in collections) {

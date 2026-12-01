@@ -68,8 +68,8 @@ const refundPayment = async (payment: any, percent = 100) => {
 // while Stripe retries the card; Stripe moves it to canceled/unpaid if retries fail.
 const PRO_STATUSES = ['active', 'trialing', 'past_due'];
 
-export const splitBookingAmount = (amountCents: number) => {
-  const feeCents = Math.round((amountCents * getCommissionPercent()) / 100);
+export const splitBookingAmount = (amountCents: number, percent = getCommissionPercent()) => {
+  const feeCents = Math.round((amountCents * percent) / 100);
   return { platformFee: fromCents(feeCents), providerAmount: fromCents(amountCents - feeCents) };
 };
 
@@ -95,7 +95,11 @@ export const applyBookingCheckout = async (
 
   const amountCents = session.amount_total ?? 0;
   const paymentIntentId = idOf(session.payment_intent as any);
-  const { platformFee, providerAmount } = splitBookingAmount(amountCents);
+  const agreed = Number(session.metadata?.commissionPercent);
+  const { platformFee, providerAmount } = splitBookingAmount(
+    amountCents,
+    Number.isFinite(agreed) && agreed >= 0 && agreed <= 100 ? agreed : getCommissionPercent()
+  );
   const payoutMethod = session.metadata?.payoutMethod === 'connect' ? 'connect' : 'manual';
 
   // Create the payment record first; the unique stripeRef stops double-processing.

@@ -153,10 +153,24 @@ export const migrateReviewListings = async () => {
   console.log(`Migration ${id}: ${linked} of ${reviews.length} reviews linked`);
 };
 
+/** Phase D: everyone who was already a provider stays visible (approved). */
+export const migrateProviderApprovals = async () => {
+  const migrations = mongoose.connection.collection<{ _id: string; at: Date }>('migrations');
+  const id = 'phaseD-provider-approvals';
+  if (await migrations.findOne({ _id: id })) return;
+  const res = await Provider.updateMany(
+    { approvalStatus: { $exists: false } },
+    { $set: { approvalStatus: 'approved', reviewedAt: new Date() } }
+  );
+  await migrations.insertOne({ _id: id, at: new Date() });
+  console.log(`Migration ${id}: ${res.modifiedCount} providers approved`);
+};
+
 export const runSetup = async () => {
   await seedCategories();
   await seedPlans();
   await migrateSkillsToListings();
   await migrateBookingPayments();
   await migrateReviewListings();
+  await migrateProviderApprovals();
 };

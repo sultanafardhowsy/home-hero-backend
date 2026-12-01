@@ -6,11 +6,13 @@ import Provider from '../src/models/Provider';
 
 let counter = 0;
 
-export const register = async (role: 'customer' | 'provider', name: string = role) => {
+export const register = async (role: 'customer' | 'provider', name: string = role, approve = true) => {
   counter++;
   const res = await request(app)
     .post('/api/auth/register')
     .send({ name: `${name} ${counter}`, email: `${role}${counter}@example.com`, password: 'password123', role });
+  // Providers must be approved before customers can book them; most tests start from an approved one.
+  if (role === 'provider' && approve) await Provider.updateOne({ user: res.body._id }, { approvalStatus: 'approved' });
   return { token: res.body.token as string, id: res.body._id as string };
 };
 
