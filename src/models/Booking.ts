@@ -6,11 +6,15 @@ export const BOOKING_STATUSES = [
   'Paid', // Stripe payment confirmed (set by the payment webhook only)
   'On the Way',
   'In Progress',
-  'Completed',
+  'Awaiting Confirmation', // provider marked the job done; the customer confirms it
+  'Completed', // confirmed by the customer (or automatically after a few days)
   'Cancelled', // cancelled by customer, or declined/cancelled by provider
 ] as const;
 
 export type BookingStatus = (typeof BOOKING_STATUSES)[number];
+
+// Money, tracked apart from the job status.
+export const PAYMENT_STATUSES = ['unpaid', 'paid', 'partially_refunded', 'refunded'] as const;
 
 const bookingSchema = new mongoose.Schema(
   {
@@ -38,7 +42,12 @@ const bookingSchema = new mongoose.Schema(
       priceUnit: { type: String },
     },
     date: { type: Date, required: true },
-    time: { type: String, required: true },
+    time: { type: String, required: true }, // slot start, "HH:MM" local time
+    // When the booked slot starts (UTC). Older bookings only have date + time.
+    startsAt: { type: Date },
+    // "<providerId>|<date>|<time>" while the booking holds the slot; removed on
+    // cancellation. Unique, so two active bookings can never take the same slot.
+    slotKey: { type: String },
     address: { type: String, required: true, trim: true },
     notes: { type: String, maxlength: 1000 },
     status: {
@@ -51,13 +60,17 @@ const bookingSchema = new mongoose.Schema(
     cancelledBy: { type: String, enum: ['customer', 'provider', 'admin'] },
     cancelReason: { type: String, maxlength: 500 },
     paidAt: { type: Date },
+    paymentStatus: { type: String, enum: PAYMENT_STATUSES, default: 'unpaid' },
+    refundAmount: { type: Number, default: 0 },
     // Set when the customer pays. platformFee + providerEarnings = price.
     platformFee: { type: Number },
     providerEarnings: { type: Number },
     stripeSessionId: { type: String },
     refundedAt: { type: Date },
     reviewed: { type: Boolean, default: false },
+    workDoneAt: { type: Date }, // provider marked the job done
     completedAt: { type: Date },
+    autoConfirmed: { type: Boolean },
     statusHistory: [
       {
         _id: false,
@@ -74,6 +87,8 @@ const bookingSchema = new mongoose.Schema(
 
 bookingSchema.index({ customer: 1, createdAt: -1 });
 bookingSchema.index({ provider: 1, createdAt: -1 });
+bookingSchema.index({ slotKey: 1 }, { unique: true, sparse: true });
+bookingSchema.index({ status: 1, workDoneAt: 1 });
 
 const Booking = mongoose.model('Booking', bookingSchema);
 export default Booking;

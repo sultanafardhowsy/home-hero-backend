@@ -66,7 +66,7 @@ describe('Booking flow', () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it('provider accepts, then completes only after payment', async () => {
+  it('provider accepts, marks done after payment, customer confirms', async () => {
     const { body: booking } = await book();
 
     expect((await setStatus(provider.token, booking._id, 'Accepted')).statusCode).toBe(200);
@@ -77,13 +77,23 @@ describe('Booking flow', () => {
     await Booking.updateOne({ _id: booking._id }, { status: 'Paid' });
 
     expect((await setStatus(provider.token, booking._id, 'In Progress')).statusCode).toBe(200);
+    // "Completed" from a provider means "done, waiting for the customer to confirm".
     const done = await setStatus(provider.token, booking._id, 'Completed');
     expect(done.statusCode).toBe(200);
-    expect(done.body.completedAt).toBeTruthy();
-    expect(done.body.statusHistory.map((h: any) => h.status)).toEqual([
+    expect(done.body.status).toBe('Awaiting Confirmation');
+    expect(done.body.workDoneAt).toBeTruthy();
+    expect(done.body.completedAt).toBeUndefined();
+
+    // Only the customer can confirm it.
+    expect((await setStatus(provider.token, booking._id, 'Completed')).statusCode).toBe(409);
+    const confirmed = await setStatus(customer.token, booking._id, 'Completed');
+    expect(confirmed.statusCode).toBe(200);
+    expect(confirmed.body.completedAt).toBeTruthy();
+    expect(confirmed.body.statusHistory.map((h: any) => h.status)).toEqual([
       'Pending',
       'Accepted',
       'In Progress',
+      'Awaiting Confirmation',
       'Completed',
     ]);
   });

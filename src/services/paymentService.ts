@@ -13,23 +13,52 @@ import { applyPlanLimits, FREE_PLAN_KEY, getPlan } from './entitlementService';
 import { emitToBooking } from '../socket';
 import { notifyProvider, notifyUser } from './notificationService';
 
-// Refunds a booking payment. Connect payments also take back the provider's
-// transfer and the platform fee, so nobody keeps money for a refunded job.
-const refundPayment = async (payment: any) => {
+const round2 = (n: number) => Math.round(n * 100) / 100;
+/** "$80" or "$12.50" for notification text. */
+const dollars = (n: number) => '$' + (Number.isInteger(n) ? String(n) : n.toFixed(2));
+
+/**
+ * Refunds all or part of a booking payment. Connect payments also take back the
+ * same share of the provider's transfer and the platform fee, so the provider and
+ * the platform keep exactly their share of what the customer finally paid.
+ */
+const refundPayment = async (payment: any, percent = 100) => {
   const connect = payment.payoutMethod === 'connect';
+  const full = percent >= 100;
+  const amountCents = full ? toCents(payment.amount) : Math.round((toCents(payment.amount) * percent) / 100);
+  if (amountCents <= 0) return null;
   const refund = await getStripe().refunds.create({
     payment_intent: payment.paymentIntentId,
+    ...(full ? {} : { amount: amountCents }),
     ...(connect ? { reverse_transfer: true, refund_application_fee: true } : {}),
   });
-  payment.status = 'refunded';
+  const refunded = fromCents(amountCents);
+  const keep = full ? 0 : (100 - percent) / 100;
+  payment.status = full ? 'refunded' : 'partially_refunded';
   payment.refundId = refund.id;
-  if (payment.payoutStatus === 'pending') payment.payoutStatus = 'not_due';
+  payment.refundedAmount = refunded;
+  payment.platformFee = round2((payment.platformFee || 0) * keep);
+  payment.providerAmount = round2((payment.providerAmount || 0) * keep);
+  if (full && payment.payoutStatus === 'pending') payment.payoutStatus = 'not_due';
   await payment.save();
-  await Booking.updateOne({ _id: payment.booking }, { $set: { refundedAt: new Date() } });
+  await Booking.updateOne(
+    { _id: payment.booking },
+    {
+      $set: {
+        refundedAt: new Date(),
+        refundAmount: refunded,
+        paymentStatus: full ? 'refunded' : 'partially_refunded',
+        platformFee: payment.platformFee,
+        providerEarnings: payment.providerAmount,
+      },
+    }
+  );
   await notifyUser(payment.customer, {
     type: 'refund',
     title: 'Refund issued',
-    body: `Your payment of $${payment.amount} has been refunded. It can take 5–10 days to appear.`,
+    body: full
+      ? `Your payment of ${dollars(payment.amount)} has been refunded. It can take 5–10 days to appear.`
+      : `${dollars(refunded)} of your ${dollars(payment.amount)} payment has been refunded. It can take 5–10 days to appear.`,
     link: '/dashboard/customer',
   });
   return refund;
@@ -101,6 +130,7 @@ export const applyBookingCheckout = async (
           $set: {
             status: 'Paid',
             paidAt: new Date(),
+            paymentStatus: 'paid',
             platformFee,
             providerEarnings: providerAmount,
             stripeSessionId: session.id,
@@ -128,11 +158,11 @@ export const applyBookingCheckout = async (
   return { ok: true, status: 'refunded' };
 };
 
-// Fully refunds a paid booking (used when an admin cancels it after payment).
-export const refundBooking = async (bookingId: any) => {
+// Refunds a cancelled booking: `percent` comes from the refund policy (scheduleService).
+export const refundBooking = async (bookingId: any, percent = 100) => {
   const payment = await Payment.findOne({ booking: bookingId, type: 'booking', status: 'succeeded' });
   if (!payment?.paymentIntentId) return null;
-  return refundPayment(payment);
+  return refundPayment(payment, percent);
 };
 
 // Called for account.updated and when the provider returns from Stripe onboarding.

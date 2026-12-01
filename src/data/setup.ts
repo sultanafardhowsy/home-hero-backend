@@ -8,6 +8,8 @@ import Listing from '../models/Listing';
 import Provider from '../models/Provider';
 import Booking from '../models/Booking';
 import Service from '../models/Service';
+import Payment from '../models/Payment';
+import { slotKeyFor, slotStart } from '../services/scheduleService';
 import { DEFAULT_CATEGORIES, DEFAULT_PLANS } from './defaultServices';
 
 export const seedCategories = async () => {
@@ -96,8 +98,45 @@ export const migrateSkillsToListings = async () => {
   console.log(`Migration ${MIGRATION_ID}: ${providers.length} providers, ${old.length} bookings`);
 };
 
+/**
+ * Phase B: bookings get a payment status separate from the job status, and open
+ * bookings claim their time slot so nobody can be double-booked into it.
+ */
+export const migrateBookingPayments = async () => {
+  const migrations = mongoose.connection.collection<{ _id: string; at: Date }>('migrations');
+  const id = 'phaseB-booking-payments';
+  if (await migrations.findOne({ _id: id })) return;
+
+  // Pipeline updates (copying one field into another) must be allowed explicitly.
+  await Booking.updateMany(
+    { paidAt: { $ne: null }, refundedAt: { $ne: null } },
+    [{ $set: { paymentStatus: 'refunded', refundAmount: '$price' } }],
+    { updatePipeline: true }
+  );
+  await Booking.updateMany({ paidAt: { $ne: null }, refundedAt: null }, { $set: { paymentStatus: 'paid' } });
+  await Booking.updateMany({ paidAt: null }, { $set: { paymentStatus: 'unpaid' } });
+  await Payment.updateMany({ status: 'refunded' }, [{ $set: { refundedAmount: '$amount' } }], { updatePipeline: true });
+
+  const open = await Booking.find({
+    status: { $in: ['Pending', 'Accepted', 'Paid', 'On the Way', 'In Progress'] },
+    slotKey: null,
+  }).select('provider date time');
+  for (const b of open) {
+    if (!/^\d{2}:\d{2}$/.test(b.time || '')) continue;
+    const date = new Date(b.date).toISOString().slice(0, 10);
+    await Booking.updateOne(
+      { _id: b._id },
+      { $set: { slotKey: slotKeyFor(b.provider, date, b.time), startsAt: slotStart(date, b.time) } }
+    ).catch(() => undefined); // two old bookings in one slot: the first keeps it
+  }
+
+  await migrations.insertOne({ _id: id, at: new Date() });
+  console.log(`Migration ${id}: ${open.length} open bookings`);
+};
+
 export const runSetup = async () => {
   await seedCategories();
   await seedPlans();
   await migrateSkillsToListings();
+  await migrateBookingPayments();
 };

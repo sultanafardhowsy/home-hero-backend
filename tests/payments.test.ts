@@ -168,7 +168,8 @@ describe('Booking payments', () => {
     await sendWebhook('checkout.session.completed', paidBookingSession(bookingId, customer.id));
     const admin = await makeAdmin();
 
-    // Customers can no longer cancel once paid.
+    // Once the provider is on the way, the customer can no longer cancel.
+    await request(app).patch(`/api/bookings/${bookingId}/status`).set(auth(provider.token)).send({ status: 'On the Way' });
     const blocked = await request(app).patch(`/api/bookings/${bookingId}/status`).set(auth(customer.token)).send({ status: 'Cancelled' });
     expect(blocked.statusCode).toBe(409);
 

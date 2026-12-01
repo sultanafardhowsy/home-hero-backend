@@ -174,10 +174,13 @@ export const getBookings = async (req: Request, res: Response): Promise<void> =>
 
 // GET /api/admin/payouts  (admin) — provider earnings waiting for a manual payout
 export const getPendingPayouts = async (req: Request, res: Response): Promise<void> => {
-  const payments = await Payment.find({ type: 'booking', status: 'succeeded', payoutStatus: 'pending' })
+  // A provider is due their money once the customer confirmed the job, or kept part
+  // of it after a late cancellation.
+  const all = await Payment.find({ type: 'booking', status: { $in: ['succeeded', 'partially_refunded'] }, payoutStatus: 'pending' })
     .sort({ createdAt: 1 })
     .populate({ path: 'provider', select: 'businessName user', populate: { path: 'user', select: 'name email' } })
-    .populate('booking', 'date status');
+    .populate('booking', 'date status snapshot.title');
+  const payments = all.filter((p: any) => ['Completed', 'Cancelled'].includes(p.booking?.status) && (p.providerAmount || 0) > 0);
   const total = payments.reduce((s, p) => s + (p.providerAmount || 0), 0);
   res.json({ payments, total: Math.round(total * 100) / 100 });
 };
@@ -189,7 +192,7 @@ export const markPaidOut = async (req: Request, res: Response): Promise<void> =>
     return;
   }
   const payment = await Payment.findOneAndUpdate(
-    { _id: req.params.id, payoutStatus: 'pending', status: 'succeeded' },
+    { _id: req.params.id, payoutStatus: 'pending', status: { $in: ['succeeded', 'partially_refunded'] } },
     {
       payoutStatus: 'paid_out',
       paidOutAt: new Date(),

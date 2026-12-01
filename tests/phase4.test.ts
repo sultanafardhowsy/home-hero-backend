@@ -183,7 +183,12 @@ describe('Payouts', () => {
     let earnings = await request(app).get('/api/payments/me').set(auth(provider.token));
     expect(earnings.body.totals.pendingPayout).toBe(72);
 
+    // Not due until the customer confirms the job.
     const admin = await makeAdmin();
+    expect((await request(app).get('/api/admin/payouts').set(auth(admin.token))).body.total).toBe(0);
+    await setStatus(provider.token, bookingId, 'Completed');
+    await setStatus(customer.token, bookingId, 'Completed');
+
     const pending = await request(app).get('/api/admin/payouts').set(auth(admin.token));
     expect(pending.body.total).toBe(72);
     const paymentId = pending.body.payments[0]._id;

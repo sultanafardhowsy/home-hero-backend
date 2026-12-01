@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import Listing from '../models/Listing';
+import { getDaySlots, localToday, parseDateOnly } from '../services/scheduleService';
 import Category from '../models/Category';
 import Provider from '../models/Provider';
 import Booking from '../models/Booking';
@@ -110,6 +111,26 @@ export const getListing = async (req: Request, res: Response): Promise<void> => 
   }
   delete provider.suspended;
   res.json(listing);
+};
+
+// GET /api/listings/:id/slots?date=YYYY-MM-DD  — the provider's free times that day
+export const getListingSlots = async (req: Request, res: Response): Promise<void> => {
+  const date = parseDateOnly(req.query.date);
+  if (!mongoose.isValidObjectId(req.params.id) || !date) {
+    res.status(400).json({ message: 'Choose a date' });
+    return;
+  }
+  const listing = await Listing.findOne({ _id: req.params.id, status: 'active' }).select('provider').lean();
+  const provider = listing && (await Provider.findById(listing.provider).select('workingHours availability suspended').lean());
+  if (!listing || !provider || provider.suspended) {
+    res.status(404).json({ message: 'Service not found' });
+    return;
+  }
+  if (date < localToday() || !provider.availability) {
+    res.json({ date, slots: [] });
+    return;
+  }
+  res.json({ date, slots: await getDaySlots(provider as any, date) });
 };
 
 // ---------------- provider ----------------

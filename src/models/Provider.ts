@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { DEFAULT_WORKING_HOURS } from '../services/scheduleService';
 
 const providerSchema = new mongoose.Schema(
   {
@@ -26,6 +27,11 @@ const providerSchema = new mongoose.Schema(
     // DEPRECATED: each Listing has its own price now. Used as the default for migrated listings.
     pricing: { type: Number, min: 0, default: 50 },
     availability: { type: Boolean, default: true },
+    // Weekly hours customers can book (local time). Days not listed are days off.
+    workingHours: {
+      type: [{ _id: false, day: { type: Number, min: 0, max: 6 }, start: String, end: String }],
+      default: () => DEFAULT_WORKING_HOURS.map((h) => ({ ...h })),
+    },
     rating: { type: Number, default: 0 },
     reviewCount: { type: Number, default: 0 },
     // Key of the SubscriptionPlan the provider is on ('free', 'pro', 'business').

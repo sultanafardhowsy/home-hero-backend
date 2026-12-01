@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import Provider from '../models/Provider';
+import { parseWorkingHours } from '../services/scheduleService';
 import Listing from '../models/Listing';
 import Category from '../models/Category';
 import { getUser } from '../middleware/authMiddleware';
@@ -89,7 +90,16 @@ export const updateMyProfile = async (req: Request, res: Response): Promise<void
     return;
   }
 
-  const { businessName, experience, bio, serviceArea, availability, certifications } = req.body;
+  const { businessName, experience, bio, serviceArea, availability, certifications, workingHours } = req.body;
+
+  if (workingHours !== undefined) {
+    const hours = parseWorkingHours(workingHours);
+    if (!hours) {
+      res.status(400).json({ message: 'Working hours are not valid' });
+      return;
+    }
+    provider.set('workingHours', hours);
+  }
 
   if (businessName !== undefined) {
     if (!String(businessName).trim()) {

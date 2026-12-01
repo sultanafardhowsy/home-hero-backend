@@ -13,7 +13,8 @@ const paymentSchema = new mongoose.Schema(
     platformFee: { type: Number, default: 0 },
     providerAmount: { type: Number, default: 0 },
     currency: { type: String, default: 'usd' },
-    status: { type: String, enum: ['succeeded', 'refunded'], default: 'succeeded' },
+    status: { type: String, enum: ['succeeded', 'partially_refunded', 'refunded'], default: 'succeeded' },
+    refundedAmount: { type: Number, default: 0 },
     // Stripe ids. `stripeRef` is the Checkout Session id (bookings) or Invoice id
     // (subscriptions) and is unique, which makes webhook handling idempotent.
     stripeRef: { type: String, required: true, unique: true },

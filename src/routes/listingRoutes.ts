@@ -3,6 +3,7 @@ import multer from 'multer';
 import {
   searchListings,
   getListing,
+  getListingSlots,
   getMyListings,
   createListing,
   updateListing,
@@ -35,6 +36,7 @@ const provider = [protect, requireRole('provider')];
 router.get('/mine', ...provider, getMyListings);
 router.get('/', searchListings);
 router.get('/:id', getListing);
+router.get('/:id/slots', getListingSlots);
 
 router.post('/', ...provider, createListing);
 router.patch('/:id', ...provider, updateListing);
