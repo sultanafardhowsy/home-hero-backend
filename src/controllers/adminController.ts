@@ -1,3 +1,4 @@
+import { serverError } from '../middleware/security';
 import { Request, Response } from 'express';
 import User from '../models/User';
 import Provider from '../models/Provider';
@@ -72,7 +73,7 @@ export const getAdminStats = async (req: Request, res: Response): Promise<void> 
       recentBookings,
     });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    serverError(res, error, 'admin stats');
   }
 };
 
@@ -87,7 +88,7 @@ export const getUsers = async (req: Request, res: Response): Promise<void> => {
     const re = new RegExp(escapeRegex(String(req.query.q)), 'i');
     filter.$or = [{ name: re }, { email: re }];
   }
-  const users = await User.find(filter).select('-password').sort({ createdAt: -1 }).limit(200).lean();
+  const users = await User.find(filter).select('-password -tokenVersion').sort({ createdAt: -1 }).limit(200).lean();
   const providers = await Provider.find({ user: { $in: users.map((u) => u._id) } })
     .select('user businessName plan verified suspended payoutsEnabled rating reviewCount')
     .lean();
@@ -117,6 +118,7 @@ export const updateUser = async (req: Request, res: Response): Promise<void> => 
   }
 
   target.suspended = Boolean(req.body.suspended);
+  if (target.suspended) target.tokenVersion = (target.tokenVersion ?? 0) + 1; // end every session now
   await target.save();
   // A suspended provider disappears from search and can't receive new bookings.
   await Provider.updateOne({ user: target._id }, { suspended: target.suspended });
@@ -126,7 +128,7 @@ export const updateUser = async (req: Request, res: Response): Promise<void> => 
     body: target.suspended ? 'Please contact support for details.' : 'You can use Home Hero again.',
   });
   await audit(req, target.suspended ? 'user.suspend' : 'user.restore', { type: 'user', id: target._id }, `${target.suspended ? 'Suspended' : 'Restored'} ${target.name} (${target.role})`);
-  const { password: _pw, ...safe } = target.toObject();
+  const { password: _pw, tokenVersion: _v, ...safe } = target.toObject();
   res.json(safe);
 };
 

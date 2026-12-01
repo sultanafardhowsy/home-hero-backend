@@ -130,7 +130,8 @@ describe('Admin tools', () => {
 
     expect((await suspend(true)).statusCode).toBe(200);
 
-    expect((await request(app).get('/api/providers/me').set(auth(provider.token))).body.code).toBe('SUSPENDED');
+    // Suspension also ends every session: the old login no longer works at all.
+    expect((await request(app).get('/api/providers/me').set(auth(provider.token))).statusCode).toBe(401);
     expect((await request(app).get('/api/providers')).body).toHaveLength(0);
     expect((await request(app).get(`/api/services/${service._id}/providers`)).body).toHaveLength(0);
     expect((await request(app).get(`/api/providers/${provider.providerId}`)).statusCode).toBe(404);

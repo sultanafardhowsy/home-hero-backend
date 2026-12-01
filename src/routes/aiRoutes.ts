@@ -1,5 +1,6 @@
-import express, { NextFunction, Request, Response } from 'express';
+import express, { Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
+import { rateLimit } from '../services/rateLimitService';
 
 const router = express.Router();
 
@@ -18,29 +19,11 @@ const NOT_CONFIGURED = {
   message: 'The AI assistant is not set up yet. Please try again later.',
 };
 
-// These routes are public and each call costs money, so cap request size and
-// rate per IP. (On serverless hosting this is per instance: a soft limit.)
+// These routes are public and each call costs money: cap input size, and calls
+// per IP (shared across server instances).
 const MAX_INPUT = 1000;
-const WINDOW_MS = 60_000;
-const MAX_PER_WINDOW = 10;
-const hits = new Map<string, { count: number; reset: number }>();
-
-const rateLimit = (req: Request, res: Response, next: NextFunction): void => {
-  const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0]!.trim();
-  const now = Date.now();
-  const entry = hits.get(ip);
-  if (!entry || entry.reset < now) {
-    hits.set(ip, { count: 1, reset: now + WINDOW_MS });
-    if (hits.size > 5000) hits.clear(); // keep memory bounded
-    return next();
-  }
-  if (entry.count >= MAX_PER_WINDOW) {
-    res.status(429).json({ code: 'RATE_LIMITED', message: 'Too many requests. Please wait a minute and try again.' });
-    return;
-  }
-  entry.count++;
-  next();
-};
+const aiLimit = rateLimit('ai', { max: 10, windowMs: 60_000 });
+const aiDailyLimit = rateLimit('ai-day', { max: 200, windowMs: 24 * 60 * 60_000 });
 
 const readText = (req: Request, field: string, res: Response): string | null => {
   const text = String(req.body?.[field] ?? '').trim();
@@ -61,7 +44,7 @@ const aiFailed = (res: Response, error: any, what: string) => {
 };
 
 // POST /api/ai/chat  { message }
-router.post('/chat', rateLimit, async (req: Request, res: Response): Promise<void> => {
+router.post('/chat', aiLimit, aiDailyLimit, async (req: Request, res: Response): Promise<void> => {
   const ai = getAI();
   if (!ai) {
     res.status(503).json(NOT_CONFIGURED);
@@ -88,7 +71,7 @@ router.post('/chat', rateLimit, async (req: Request, res: Response): Promise<voi
 
 // POST /api/ai/estimate  { description }
 // Returns { estimate: <JSON string> } in the shape the estimator page expects.
-router.post('/estimate', rateLimit, async (req: Request, res: Response): Promise<void> => {
+router.post('/estimate', aiLimit, aiDailyLimit, async (req: Request, res: Response): Promise<void> => {
   const ai = getAI();
   if (!ai) {
     res.status(503).json(NOT_CONFIGURED);

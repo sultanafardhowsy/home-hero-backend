@@ -17,6 +17,7 @@ describe('AI routes', () => {
   });
 
   it('rate-limits repeated calls from the same address', async () => {
+    process.env.FORCE_RATE_LIMITS = '1';
     delete process.env.GEMINI_API_KEY;
     const ip = '203.0.113.77';
     const codes: number[] = [];
@@ -26,5 +27,6 @@ describe('AI routes', () => {
     }
     expect(codes.slice(0, 10).every((c) => c === 503)).toBe(true);
     expect(codes[10]).toBe(429);
+    delete process.env.FORCE_RATE_LIMITS;
   });
 });

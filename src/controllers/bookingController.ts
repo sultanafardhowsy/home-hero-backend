@@ -1,3 +1,4 @@
+import { serverError } from '../middleware/security';
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import Booking, { BookingStatus } from '../models/Booking';
@@ -251,7 +252,7 @@ export const getMyBookings = async (req: Request, res: Response): Promise<void> 
       .populate(populateFor(user.role) as any);
     res.json(bookings);
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    serverError(res, error, 'bookings');
   }
 };
 
@@ -287,7 +288,7 @@ export const getBookingById = async (req: Request, res: Response): Promise<void>
     await result.booking.populate(populateFor(result.actingAs) as any);
     res.json(result.booking);
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    serverError(res, error, 'bookings');
   }
 };
 
@@ -362,7 +363,7 @@ export const updateBookingStatus = async (req: Request, res: Response): Promise<
     const fresh = quote && quote.refundPercent > 0 ? ((await Booking.findById(updated._id)) ?? updated) : updated;
     res.json(refundError ? { ...fresh.toObject(), refundError } : fresh);
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    serverError(res, error, 'bookings');
   }
 };
 

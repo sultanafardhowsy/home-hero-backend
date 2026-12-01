@@ -20,13 +20,29 @@ import paymentRoutes from './routes/paymentRoutes';
 import { stripeWebhook } from './controllers/paymentController';
 import { serveImage } from './services/imageService';
 import { refreshSettings } from './services/settingsService';
+import helmet from 'helmet';
+import { rejectOperatorKeys } from './middleware/security';
 import { createServer } from 'http';
 import { setupSocket } from './socket';
 
 const app = express();
+app.disable('x-powered-by');
+// Query strings are parsed flat (?a=1&b=2), never into objects like ?status[$ne]=x.
+app.set('query parser', 'simple');
+// Behind Vercel's proxy: req.ip is the client's address.
+app.set('trust proxy', 1);
 const port = process.env.PORT || 5000;
 const httpServer = createServer(app);
 
+// Security headers. Images are fetched by the web app on another domain, so they
+// may be loaded cross-origin; this API serves JSON and images only, so a strict
+// content policy costs nothing.
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"], imgSrc: ["'self'", 'data:'] } },
+  })
+);
 app.use(cors({ origin: getAllowedOrigins(), credentials: true }));
 
 // Health check works even when the database is down.
@@ -63,6 +79,7 @@ app.use(async (_req, _res, next) => {
 app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), stripeWebhook);
 
 app.use(express.json({ limit: '1mb' }));
+app.use(rejectOperatorKeys);
 // Express 5 leaves req.body undefined when a request has no body; default it so
 // handlers can safely read optional fields.
 app.use((req, _res, next) => {

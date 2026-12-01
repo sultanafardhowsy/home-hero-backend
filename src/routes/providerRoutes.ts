@@ -17,6 +17,7 @@ import {
   viewDocument,
 } from '../controllers/approvalController';
 import { MAX_DOCUMENT_BYTES } from '../services/imageService';
+import { rateLimit } from '../services/rateLimitService';
 
 // Documents are kept in memory only long enough to check and store them privately.
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_DOCUMENT_BYTES, files: 1 } });
@@ -38,7 +39,7 @@ router.get('/me', protect, requireRole('provider'), getMyProfile);
 router.patch('/me', protect, requireRole('provider'), updateMyProfile);
 router.put('/me', protect, requireRole('provider'), updateMyProfile);
 router.get('/me/approval', ...provider, getMyApproval);
-router.post('/me/documents', ...provider, singleFile, uploadMyDocument);
+router.post('/me/documents', ...provider, rateLimit('document', { max: 20, windowMs: 60 * 60_000, by: 'user' }), singleFile, uploadMyDocument);
 router.delete('/me/documents/:docId', ...provider, deleteMyDocument);
 router.post('/me/submit', ...provider, submitForApproval);
 

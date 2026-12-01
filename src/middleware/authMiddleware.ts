@@ -17,9 +17,12 @@ export const getUser = (req: Request): AuthUser => (req as any).user;
 
 export const verifyJwt = async (token: string): Promise<AuthUser | null> => {
   try {
-    const decoded = jwt.verify(token, getJwtSecret()) as { id: string };
+    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] }) as { id: string; v?: number };
     const user = await User.findById(decoded.id).select('-password');
-    return (user as unknown as AuthUser) || null;
+    if (!user) return null;
+    // Tokens issued before a password change / "sign out everywhere" no longer work.
+    if ((decoded.v ?? 0) !== (user.tokenVersion ?? 0)) return null;
+    return user as unknown as AuthUser;
   } catch {
     return null;
   }

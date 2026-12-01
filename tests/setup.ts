@@ -19,7 +19,9 @@ beforeAll(async () => {
   const uri = mongoServer.getUri();
   
   // Connect Mongoose to the in-memory database
-  await mongoose.connect(uri);
+  // MongoDB driver 7.9 loads 'os' with a dynamic import(), which Jest doesn't support
+  // (the handshake is then sent empty); hand it the module directly.
+  await mongoose.connect(uri, { runtimeAdapters: { os: require('os') } } as any);
 });
 
 afterAll(async () => {

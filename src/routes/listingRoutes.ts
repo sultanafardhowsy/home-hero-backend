@@ -17,6 +17,7 @@ import {
 } from '../controllers/listingController';
 import { protect, requireRole } from '../middleware/authMiddleware';
 import { MAX_IMAGE_BYTES } from '../services/imageService';
+import { rateLimit } from '../services/rateLimitService';
 
 const router = express.Router();
 
@@ -46,7 +47,7 @@ router.post('/', ...provider, createListing);
 router.patch('/:id', ...provider, updateListing);
 router.patch('/:id/status', ...provider, setListingStatus);
 router.delete('/:id', ...provider, deleteListing);
-router.post('/:id/images', ...provider, singleImage, addListingImage);
+router.post('/:id/images', ...provider, rateLimit('upload', { max: 40, windowMs: 60 * 60_000, by: 'user' }), singleImage, addListingImage);
 router.delete('/:id/images', ...provider, removeListingImage);
 
 router.patch('/:id/moderation', protect, requireRole('admin'), moderateListing);

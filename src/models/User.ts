@@ -28,6 +28,10 @@ const userSchema = new mongoose.Schema(
     },
     // Suspended users cannot log in or use the API.
     suspended: { type: Boolean, default: false },
+    // Part of every login token. Raising it signs the user out on every device
+    // (password change, "sign out everywhere", suspension).
+    tokenVersion: { type: Number, default: 0 },
+    passwordChangedAt: { type: Date },
   },
   {
     timestamps: true,
