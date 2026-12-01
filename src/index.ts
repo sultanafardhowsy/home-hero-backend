@@ -18,6 +18,7 @@ import notificationRoutes from './routes/notificationRoutes';
 import aiRoutes from './routes/aiRoutes';
 import paymentRoutes from './routes/paymentRoutes';
 import { stripeWebhook } from './controllers/paymentController';
+import { serveImage } from './services/imageService';
 import { createServer } from 'http';
 import { setupSocket } from './socket';
 
@@ -58,6 +59,11 @@ app.use((req, _res, next) => {
   next();
 });
 
+// Service photos from a private Blob store (see imageService).
+app.get('/api/images/*path', (req, res, next) => {
+  const parts = (req.params as { path?: string[] }).path || [];
+  serveImage(parts.join('/'), res).catch(next);
+});
 app.use('/api/auth', authRoutes);
 app.use('/api/services', serviceRoutes); // legacy, pre-Phase-A frontend
 app.use('/api/categories', categoryRouter);

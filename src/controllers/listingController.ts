@@ -261,7 +261,8 @@ export const addListingImage = async (req: Request, res: Response): Promise<void
   }
   const file = (req as any).file as Express.Multer.File | undefined;
   try {
-    const url = await uploadImage(file, `listings/${found.listing._id}`);
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0];
+    const url = await uploadImage(file, `listings/${found.listing._id}`, `${proto}://${req.get('host')}`);
     found.listing.images.push(url);
     await found.listing.save();
     res.status(201).json(found.listing);
