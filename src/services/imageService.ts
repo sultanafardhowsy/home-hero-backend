@@ -84,7 +84,8 @@ export const serveImage = async (pathname: string, res: Response): Promise<void>
   }
   res.setHeader('Content-Type', result.blob.contentType);
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  // File names are random and never reused, so the photo can be cached for a long time.
-  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  // File names are random and never reused. Cached for a day, so a removed photo
+  // stops being served by the CDN within 24 hours.
+  res.setHeader('Cache-Control', 'public, max-age=86400');
   Readable.fromWeb(result.stream as any).pipe(res);
 };
