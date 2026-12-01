@@ -249,19 +249,21 @@ export const getMyPayments = async (req: Request, res: Response): Promise<void> 
     .limit(100)
     .populate({ path: 'booking', select: 'date time status snapshot' });
 
-  const succeeded = payments.filter((p) => p.status === 'succeeded');
+  // Fully refunded payments don't count; partly refunded ones count what was kept
+  // (the provider's share is already reduced when a refund is made).
+  const kept = payments.filter((p) => p.status === 'succeeded' || p.status === 'partially_refunded');
   res.json({
     payments,
     totals:
       user.role === 'provider'
         ? {
-            earned: succeeded.reduce((s, p) => s + (p.providerAmount || 0), 0),
+            earned: kept.reduce((s, p) => s + (p.providerAmount || 0), 0),
             // Earned but not yet paid out by the admin (manual payouts only).
-            pendingPayout: succeeded
+            pendingPayout: kept
               .filter((p) => p.payoutStatus === 'pending')
               .reduce((s, p) => s + (p.providerAmount || 0), 0),
           }
-        : { spent: succeeded.reduce((s, p) => s + p.amount, 0) },
+        : { spent: kept.reduce((s, p) => s + p.amount - (p.refundedAmount || 0), 0) },
   });
 };
 

@@ -17,6 +17,7 @@ import reviewRoutes from './routes/reviewRoutes';
 import notificationRoutes from './routes/notificationRoutes';
 import aiRoutes from './routes/aiRoutes';
 import paymentRoutes from './routes/paymentRoutes';
+import favoriteRoutes from './routes/favoriteRoutes';
 import { stripeWebhook } from './controllers/paymentController';
 import { serveImage } from './services/imageService';
 import { refreshSettings } from './services/settingsService';
@@ -104,6 +105,7 @@ app.use('/api/reviews', reviewRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/payments', paymentRoutes);
+app.use('/api/favorites', favoriteRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ message: `Route not found: ${req.method} ${req.path}` });
