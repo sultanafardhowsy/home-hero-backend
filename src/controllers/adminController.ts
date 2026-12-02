@@ -90,7 +90,7 @@ export const getUsers = async (req: Request, res: Response): Promise<void> => {
   }
   const users = await User.find(filter).select('-password -tokenVersion').sort({ createdAt: -1 }).limit(200).lean();
   const providers = await Provider.find({ user: { $in: users.map((u) => u._id) } })
-    .select('user businessName plan verified suspended payoutsEnabled rating reviewCount')
+    .select('user businessName plan verified suspended payoutsEnabled rating reviewCount approvalStatus')
     .lean();
   const byUser = new Map(providers.map((p) => [String(p.user), p]));
   res.json(users.map((u) => ({ ...u, provider: byUser.get(String(u._id)) || null })));
@@ -136,6 +136,16 @@ export const updateUser = async (req: Request, res: Response): Promise<void> => 
 export const updateProvider = async (req: Request, res: Response): Promise<void> => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     res.status(400).json({ message: 'Invalid provider id' });
+    return;
+  }
+  const existing = await Provider.findById(req.params.id).select('approvalStatus');
+  if (!existing) {
+    res.status(404).json({ message: 'Provider not found' });
+    return;
+  }
+  // The badge means an admin checked their documents, which happens when approving.
+  if (req.body.verified && existing.approvalStatus !== 'approved') {
+    res.status(409).json({ code: 'NOT_APPROVED', message: 'Approve this provider in the Approvals tab first' });
     return;
   }
   const provider = await Provider.findByIdAndUpdate(

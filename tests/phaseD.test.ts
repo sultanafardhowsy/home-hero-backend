@@ -339,3 +339,22 @@ describe('Admin stats after a partial refund', () => {
     expect(stats.body).toMatchObject({ grossBookingValue: 40, commissionRevenue: 4, providerEarnings: 36 });
   });
 });
+
+describe('Verified badge', () => {
+  it('can only be given to approved providers, and the users list shows approval', async () => {
+    const admin = await makeAdmin();
+    const fresh = await register('provider', 'Unapproved', false);
+    const freshProfile = await Provider.findOne({ user: fresh.id });
+    const res = await request(app).patch(`/api/admin/providers/${freshProfile!._id}`).set(auth(admin.token)).send({ verified: true });
+    expect(res.statusCode).toBe(409);
+    expect(res.body.code).toBe('NOT_APPROVED');
+
+    const approved = await setupProvider();
+    const ok = await request(app).patch(`/api/admin/providers/${approved.providerId}`).set(auth(admin.token)).send({ verified: true });
+    expect(ok.body.verified).toBe(true);
+
+    const users = await request(app).get('/api/admin/users?role=provider').set(auth(admin.token));
+    const statuses = users.body.map((u: any) => u.provider.approvalStatus).sort();
+    expect(statuses).toEqual(['approved', 'draft']);
+  });
+});
