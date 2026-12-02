@@ -10,6 +10,7 @@ import Booking from '../models/Booking';
 import Service from '../models/Service';
 import Payment from '../models/Payment';
 import Review from '../models/Review';
+import User from '../models/User';
 import { slotKeyFor, slotStart } from '../services/scheduleService';
 import { DEFAULT_CATEGORIES, DEFAULT_PLANS } from './defaultServices';
 
@@ -166,6 +167,22 @@ export const migrateProviderApprovals = async () => {
   console.log(`Migration ${id}: ${res.modifiedCount} providers approved`);
 };
 
+/**
+ * Gives admin rights to the existing accounts listed in ADMIN_EMAILS
+ * (comma-separated). Admins can't sign up through the app; this is how the first
+ * ones are made on a hosted database without handing out its password.
+ */
+export const promoteBootstrapAdmins = async () => {
+  const emails = String(process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (!emails.length) return 0;
+  const res = await User.updateMany({ email: { $in: emails }, role: { $ne: 'admin' } }, { $set: { role: 'admin' } });
+  if (res.modifiedCount) console.log(`Promoted ${res.modifiedCount} account(s) from ADMIN_EMAILS to admin`);
+  return res.modifiedCount;
+};
+
 export const runSetup = async () => {
   await seedCategories();
   await seedPlans();
@@ -173,4 +190,5 @@ export const runSetup = async () => {
   await migrateBookingPayments();
   await migrateReviewListings();
   await migrateProviderApprovals();
+  await promoteBootstrapAdmins();
 };

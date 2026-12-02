@@ -134,3 +134,19 @@ describe('Injection and information leaks', () => {
     spy.mockRestore();
   });
 });
+
+describe('Bootstrap admins', () => {
+  it('promotes existing accounts listed in ADMIN_EMAILS, and nobody else', async () => {
+    const { promoteBootstrapAdmins } = await import('../src/data/setup');
+    const a = await register('customer', 'Owner');
+    const b = await register('customer', 'Someone');
+    const emailA = (await User.findById(a.id))!.email;
+    process.env.ADMIN_EMAILS = ` ${emailA.toUpperCase()} , missing@example.com`;
+    expect(await promoteBootstrapAdmins()).toBe(1);
+    expect((await User.findById(a.id))!.role).toBe('admin');
+    expect((await User.findById(b.id))!.role).toBe('customer');
+    expect(await promoteBootstrapAdmins()).toBe(0); // already admin
+    delete process.env.ADMIN_EMAILS;
+    expect(await promoteBootstrapAdmins()).toBe(0);
+  });
+});
